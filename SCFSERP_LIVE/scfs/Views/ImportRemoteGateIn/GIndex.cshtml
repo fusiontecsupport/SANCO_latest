@@ -295,6 +295,35 @@
                     var originalHref = href;
                     var btn = $(this);
                     var originalText = btn.html();
+                    var bearerToken = null;
+                    
+                    // Get container number from the table row
+                    // Container number is in the 3rd column (index 2: Date=0, No=1, ContainerNo=2)
+                    var row = $(this).closest('tr');
+                    var containerNumber = "";
+                    
+                    // Try to get from table cell directly
+                    var containerCell = row.find('td').eq(2); // 3rd column (0-indexed)
+                    if (containerCell.length > 0) {
+                        containerNumber = containerCell.text().trim();
+                    }
+                    
+                    // Fallback: try to get from DataTable API if available
+                    if (!containerNumber) {
+                        try {
+                            var table = $('#dataTables-example').dataTable();
+                            var rowIndex = row.index();
+                            var rowData = table.fnGetData(row[0]);
+                            if (rowData && rowData.length > 2) {
+                                containerNumber = rowData[2];
+                            }
+                        } catch (e) {
+                            console.log("Could not get container number from DataTable API:", e);
+                        }
+                    }
+                    
+                    console.log("Container Number:", containerNumber);
+                    
                     btn.prop("disabled", true).html("Calling API...");
                     
                     var apiUrl = "@Url.Action("CallULIPLoginAPI", "ImportRemoteGateIn")";
@@ -343,9 +372,66 @@
                             // Convert to string if it's not already
                             if (apiId) {
                                 apiId = String(apiId);
+                                bearerToken = apiId;
                                 alert("API Response ID:\n" + apiId);
-                                // Navigate to the form after showing alert
-                                window.location.href = originalHref;
+                                
+                                // After user clicks OK on first alert, call the second API
+                                if (containerNumber) {
+                                    btn.prop("disabled", true).html("Calling LDB API...");
+                                    
+                                    var ldbApiUrl = "@Url.Action("CallULIPLDBAPI", "ImportRemoteGateIn")";
+                                    if (!ldbApiUrl || ldbApiUrl === "") {
+                                        ldbApiUrl = "/ImportRemoteGateIn/CallULIPLDBAPI";
+                                    }
+                                    
+                                    if (!bearerToken) {
+                                        alert("Bearer token not available. Please try again.");
+                                        btn.prop("disabled", false).html(originalText);
+                                        return;
+                                    }
+
+                                    $.ajax({
+                                        url: ldbApiUrl,
+                                        type: "POST",
+                                        cache: false,
+                                        contentType: "application/json",
+                                        data: JSON.stringify({ containerNumber: containerNumber, bearerToken: bearerToken }),
+                                        dataType: "text",
+                                        success: function (ldbResponse) {
+                                            btn.prop("disabled", false).html(originalText);
+                                            console.log("LDB API Response received:", ldbResponse);
+                                            
+                                            // Parse response if it's a string
+                                            if (typeof ldbResponse === 'string') {
+                                                try {
+                                                    ldbResponse = JSON.parse(ldbResponse);
+                                                } catch (e) {
+                                                    console.error("Failed to parse LDB response:", e);
+                                                }
+                                            }
+                                            
+                                            // Show the LDB API result in an alert
+                                            var ldbResultText = JSON.stringify(ldbResponse, null, 2);
+                                            alert("LDB API Result:\n" + ldbResultText);
+                                            
+                                            // Navigate to the form after showing second alert
+                                            window.location.href = originalHref;
+                                        },
+                                        error: function (xhr, status, error) {
+                                            btn.prop("disabled", false).html(originalText);
+                                            var errorMsg = "Error calling LDB API:\nStatus: " + status + "\nError: " + error;
+                                            if (xhr.responseText) {
+                                                errorMsg += "\nResponse: " + xhr.responseText.substring(0, 200);
+                                            }
+                                            alert(errorMsg);
+                                            // Still navigate to form even if LDB API fails
+                                            window.location.href = originalHref;
+                                        }
+                                    });
+                                } else {
+                                    // No container number, just navigate
+                                    window.location.href = originalHref;
+                                }
                             } else {
                                 // Debug: show what we got
                                 console.log("Could not find ID. Response structure:", JSON.stringify(response, null, 2));

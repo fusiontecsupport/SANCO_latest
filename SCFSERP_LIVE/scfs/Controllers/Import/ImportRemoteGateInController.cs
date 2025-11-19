@@ -467,10 +467,10 @@ namespace scfs_erp.Controllers.Import
             try
             {
                 ServicePointManager.Expect100Continue = true;
-                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
                 ServicePointManager.ServerCertificateValidationCallback += (sender, certificate, chain, errors) => true;
 
-                string apiUrl = "http://localhost:5000/login";
+                string apiUrl = "https://www.ulip.dpiit.gov.in/ulip/v1.0.0/user/login";
                 
                 // Hardcoded credentials
                 var requestData = new
@@ -486,6 +486,8 @@ namespace scfs_erp.Controllers.Import
                 request.Method = "POST";
                 request.ContentType = "application/json";
                 request.ContentLength = dataBytes.Length;
+                request.UserAgent = "Mozilla/5.0";
+                request.Accept = "application/json";
 
                 using (Stream requestStream = request.GetRequestStream())
                 {
@@ -501,6 +503,136 @@ namespace scfs_erp.Controllers.Import
                         return Content(responseText, "application/json");
                     }
                 }
+            }
+            catch (WebException ex)
+            {
+                string errorMessage = ex.Message;
+                if (ex.Response != null)
+                {
+                    using (StreamReader reader = new StreamReader(ex.Response.GetResponseStream()))
+                    {
+                        errorMessage = reader.ReadToEnd();
+                    }
+                }
+                return Json(new { error = true, message = errorMessage }, JsonRequestBehavior.AllowGet);
+            }
+            catch (Exception ex)
+            {
+                return Json(new { error = true, message = ex.Message }, JsonRequestBehavior.AllowGet);
+            }
+        }
+        #endregion
+
+        #region ULIP LDB API Call
+        [HttpPost]
+        public ActionResult CallULIPLDBAPI()
+        {
+            try
+            {
+                ServicePointManager.Expect100Continue = true;
+                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
+                ServicePointManager.ServerCertificateValidationCallback += (sender, certificate, chain, errors) => true;
+
+                string apiUrl = "https://www.ulip.dpiit.gov.in/ulip/v1.0.0/LDB/01";
+                
+                string bearerToken = string.Empty;
+                string configuredBearerToken = ConfigurationManager.AppSettings["ULIPBearerToken"];
+                
+                // Read JSON from request body
+                string containerNumber = "";
+                try
+                {
+                    // Read the request body
+                    string requestBody = "";
+                    using (var reader = new System.IO.StreamReader(Request.InputStream))
+                    {
+                        requestBody = reader.ReadToEnd();
+                    }
+                    
+                    if (!string.IsNullOrEmpty(requestBody))
+                    {
+                        // Parse JSON to get container number
+                        JObject jsonData = JObject.Parse(requestBody);
+                        containerNumber = jsonData["containerNumber"]?.ToString() ?? "";
+                        bearerToken = jsonData["bearerToken"]?.ToString() ?? "";
+                    }
+                }
+                catch
+                {
+                    // If reading from stream fails, try form parameter
+                    try
+                    {
+                        containerNumber = Request.Form["containerNumber"] ?? Request.Params["containerNumber"] ?? "";
+                        if (string.IsNullOrWhiteSpace(bearerToken))
+                        {
+                            bearerToken = Request.Form["bearerToken"] ?? Request.Params["bearerToken"] ?? "";
+                        }
+                    }
+                    catch
+                    {
+                        containerNumber = "";
+                        bearerToken = "";
+                    }
+                }
+                
+                if (string.IsNullOrWhiteSpace(bearerToken))
+                {
+                    bearerToken = configuredBearerToken;
+                }
+
+                if (string.IsNullOrWhiteSpace(bearerToken))
+                {
+                    bearerToken = "eyJhbGciOiJIUzUxMiJ9.eyJhcHBzIjoiYXBwR2F0ZXdheSIsInN1YiI6Im5vdm1fc2FuY29fdXNyIiwiaWF0IjoxNzYzMzU4MzA2fQ.y41VnpRk0opmgh08XhRcGoShlvXT1OQUU9DEPvL_ahFrj51VceLddfLAp2DoV2thUTxfuBQIdwKFWVL1MwPA6g";
+                }
+
+                if (string.IsNullOrWhiteSpace(bearerToken))
+                {
+                    return Json(new { error = true, message = "Bearer token missing. Please call login API again." }, JsonRequestBehavior.AllowGet);
+                }
+
+                // Request body with container number
+                var requestData = new
+                {
+                    containerNumber = containerNumber ?? ""
+                };
+
+                string requestJsonData = JsonConvert.SerializeObject(requestData);
+                byte[] dataBytes = Encoding.UTF8.GetBytes(requestJsonData);
+
+                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(apiUrl);
+                request.Method = "POST";
+                request.ContentType = "application/json";
+                request.ContentLength = dataBytes.Length;
+                request.UserAgent = "Mozilla/5.0";
+                request.Accept = "application/json";
+                request.Headers.Add("Authorization", "Bearer " + bearerToken);
+
+                using (Stream requestStream = request.GetRequestStream())
+                {
+                    requestStream.Write(dataBytes, 0, dataBytes.Length);
+                }
+
+                using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+                {
+                    using (StreamReader reader = new StreamReader(response.GetResponseStream()))
+                    {
+                        string responseText = reader.ReadToEnd();
+                        // Return raw JSON string - jQuery will parse it automatically
+                        return Content(responseText, "application/json");
+                    }
+                }
+            }
+            catch (WebException ex)
+            {
+                string errorMessage = ex.Message;
+                if (ex.Response != null)
+                {
+                    using (StreamReader reader = new StreamReader(ex.Response.GetResponseStream()))
+                    {
+                        errorMessage = reader.ReadToEnd();
+                    }
+                }
+                return Json(new { error = true, message = errorMessage }, JsonRequestBehavior.AllowGet);
             }
             catch (Exception ex)
             {
