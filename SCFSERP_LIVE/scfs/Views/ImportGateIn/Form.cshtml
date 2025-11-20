@@ -117,6 +117,33 @@
                                         </div>
 
                                         <div class="col-md-12">
+                                            <div class="col-md-2">
+                                                <div class="form-group">
+                                                    <label>Port In Date<span class="required-field"></span> </label>
+                                                    <input type="text" class="form-control datepicker NEWDATE1" id="NEWDATE1" name="NEWDATE1" data-val="false" tabindex="8" placeholder="Please Select Date" />
+                                                </div>
+                                            </div>
+                                            <div class="col-md-2">
+                                                <div class="form-group">
+                                                    <label>Port In Time<span class="required-field"></span> </label>
+                                                    <input type="text" class="form-control timepicker NEWTIME1" id="NEWTIME1" name="NEWTIME1" data-val="false" tabindex="9" />
+                                                </div>
+                                            </div>
+                                            <div class="col-md-2">
+                                                <div class="form-group">
+                                                    <label>Vessel Arrival Date<span class="required-field"></span> </label>
+                                                    <input type="text" class="form-control datepicker NEWDATE2" id="NEWDATE2" name="NEWDATE2" data-val="false" tabindex="10" placeholder="Please Select Date" />
+                                                </div>
+                                            </div>
+                                            <div class="col-md-2">
+                                                <div class="form-group">
+                                                    <label>Vessel Arrival Time<span class="required-field"></span> </label>
+                                                    <input type="text" class="form-control timepicker NEWTIME2" id="NEWTIME2" name="NEWTIME2" data-val="false" tabindex="11" />
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <div class="col-md-12">
 
                                             <div class="col-md-4">
                                                 <div class="form-group">
@@ -471,43 +498,10 @@
         </div>
     </div>
 
-    @* LDB API Data Display Section *@
+    @* LDB API Data - Hidden JSON for processing only (not displayed) *@
     @if (ViewBag.LdbData != null)
     {
-        <div class="col-md-12" style="margin-top: 20px;">
-            <div class="row">
-                <div class="col-lg-12">
-                    <div class="box">
-                        <div class="box-header">
-                            <div class="box-name">
-                                <i class="glyphicon glyphicon-list-alt"></i>
-                                <strong>ULIP LDB API Response Data</strong>
-                            </div>
-                        </div>
-                        <div class="box-content">
-                            <div class="table-responsive">
-                                <table class="table table-bordered table-striped" id="ldbDataTable">
-                                    <thead>
-                                        <tr>
-                                            <th style="width: 30%;">Field</th>
-                                            <th style="width: 70%;">Value</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody id="ldbDataBody">
-                                        @* Data will be populated by JavaScript *@
-                                    </tbody>
-                                </table>
-                            </div>
-                            <div style="margin-top: 15px;">
-                                <strong>Raw JSON:</strong>
-                                <pre id="ldbRawJson" style="background-color: #f5f5f5; padding: 10px; border: 1px solid #ddd; border-radius: 4px; max-height: 300px; overflow-y: auto;">@ViewBag.LdbData</pre>
-                            </div>
-                            <script type="application/json" id="ldbDataJson">@Html.Raw(ViewBag.LdbData)</script>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
+        <script type="application/json" id="ldbDataJson" style="display: none;">@Html.Raw(ViewBag.LdbData)</script>
     }
 </section>
 
@@ -515,7 +509,7 @@
     <script type="text/javascript" src="~/Scripts/CommonValidation.js"></script>
 
     <script>
-        // Parse and display LDB API data
+        // Parse and process LDB API data (extract values for form fields)
         $(document).ready(function () {
             @if (ViewBag.LdbData != null)
             {
@@ -523,68 +517,12 @@
                 try {
                     var ldbDataJson = $('#ldbDataJson').text();
                     var ldbData = JSON.parse(ldbDataJson);
-                    var tbody = $('#ldbDataBody');
-                    tbody.empty();
 
                     // Reset previous highlights
-                    var highlightSelectors = ['#GIISOCODE', '#CONTNRNO', '#CONTNRSID', '#CONTNRTID', '#GPPTYPE', '#GICCTLDATE', '#GICCTLTIME', '#VSLNAME'];
+                    var highlightSelectors = ['#GIISOCODE', '#CONTNRNO', '#CONTNRSID', '#CONTNRTID', '#GPPTYPE', '#GICCTLDATE', '#GICCTLTIME', '#VSLNAME', '#NEWDATE1', '#NEWTIME1', '#NEWDATE2', '#NEWTIME2'];
                     highlightSelectors.forEach(function (sel) {
                         $(sel).removeClass('api-updated').removeAttr('title');
                     });
-                    
-                    // Function to recursively display JSON object
-                    function displayJsonObject(obj, prefix) {
-                        prefix = prefix || '';
-                        $.each(obj, function(key, value) {
-                            var displayKey = prefix ? prefix + '.' + key : key;
-                            var displayValue = '';
-                            
-                            if (value === null || value === undefined) {
-                                displayValue = '<span style="color: #999;">null</span>';
-                            } else if (typeof value === 'object' && !Array.isArray(value)) {
-                                // Nested object - create a row with expandable content
-                                var row = $('<tr></tr>');
-                                row.append($('<td style="font-weight: bold; color: #333;">' + displayKey + '</td>'));
-                                row.append($('<td><span style="color: #666;">Object {' + Object.keys(value).length + ' properties}</span></td>'));
-                                tbody.append(row);
-                                // Recursively display nested properties
-                                displayJsonObject(value, displayKey);
-                            } else if (Array.isArray(value)) {
-                                // Array - show count and expandable content
-                                var row = $('<tr></tr>');
-                                row.append($('<td style="font-weight: bold; color: #333;">' + displayKey + '</td>'));
-                                row.append($('<td><span style="color: #666;">Array [' + value.length + ' items]</span></td>'));
-                                tbody.append(row);
-                                // Display array items
-                                $.each(value, function(index, item) {
-                                    if (typeof item === 'object') {
-                                        displayJsonObject(item, displayKey + '[' + index + ']');
-                                    } else {
-                                        var itemRow = $('<tr></tr>');
-                                        itemRow.append($('<td style="padding-left: 20px; color: #666;">' + displayKey + '[' + index + ']</td>'));
-                                        itemRow.append($('<td>' + String(item) + '</td>'));
-                                        tbody.append(itemRow);
-                                    }
-                                });
-                            } else {
-                                // Simple value
-                                displayValue = String(value);
-                                if (displayValue.length > 100) {
-                                    displayValue = displayValue.substring(0, 100) + '...';
-                                }
-                            }
-                            
-                            if (displayValue !== '') {
-                                var row = $('<tr></tr>');
-                                row.append($('<td style="font-weight: bold; color: #333;">' + displayKey + '</td>'));
-                                row.append($('<td>' + displayValue + '</td>'));
-                                tbody.append(row);
-                            }
-                        });
-                    }
-                    
-                    // Start displaying the JSON data
-                    displayJsonObject(ldbData);
 
                     function highlightField(selector, fieldName, apiValue) {
                         var $el = $(selector);
@@ -596,14 +534,6 @@
                                 $el.removeAttr('title');
                             }
                         }
-                    }
-                    
-                    // Format the raw JSON display
-                    try {
-                        var formattedJson = JSON.stringify(ldbData, null, 2);
-                        $('#ldbRawJson').text(formattedJson);
-                    } catch (e) {
-                        console.error('Error formatting JSON:', e);
                     }
                     
                     // Extract and compare data from API response
@@ -701,6 +631,74 @@
                                     }
                                 } else {
                                     console.log('VESSEL ARRIVED event not found in trackLog or last_event');
+                                }
+                                
+                                // Extract timestamp from last_event[0].timestamptimezone for Port In Date and Time
+                                if (eximTrail.last_event && Array.isArray(eximTrail.last_event) && eximTrail.last_event.length > 0) {
+                                    var firstEvent = eximTrail.last_event[0];
+                                    if (firstEvent && firstEvent.timestamptimezone) {
+                                        var timestampStr = firstEvent.timestamptimezone.toString().trim();
+                                        console.log('Extracted timestamp from last_event[0]: ' + timestampStr);
+                                        
+                                        // Parse timestamp format: "2025-10-20 21:44:16"
+                                        if (timestampStr) {
+                                            var timestampParts = timestampStr.split(' ');
+                                            if (timestampParts.length >= 2) {
+                                                var datePart = timestampParts[0]; // "2025-10-20"
+                                                var timePart = timestampParts[1]; // "21:44:16"
+                                                
+                                                // Convert date from "2025-10-20" to "20/10/2025" (dd/MM/yyyy)
+                                                var dateParts = datePart.split('-');
+                                                if (dateParts.length === 3) {
+                                                    var formattedDate = dateParts[2] + '/' + dateParts[1] + '/' + dateParts[0]; // dd/MM/yyyy
+                                                    
+                                                    // Store in apiData for later use
+                                                    apiData.date1 = formattedDate;
+                                                    apiData.time1 = timePart;
+                                                    
+                                                    console.log('Port In Date: ' + formattedDate + ', Port In Time: ' + timePart);
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        console.log('last_event[0] exists but timestamptimezone is missing or null');
+                                    }
+                                } else {
+                                    console.log('last_event is null, not an array, or empty');
+                                }
+                                
+                                // Extract timestamp from vessel_ata[0].timetimestamp for Vessel Arrival Date and Time
+                                if (eximTrail.vessel_ata && Array.isArray(eximTrail.vessel_ata) && eximTrail.vessel_ata.length > 0) {
+                                    var firstVesselAta = eximTrail.vessel_ata[0];
+                                    if (firstVesselAta && firstVesselAta.timetimestamp) {
+                                        var timestampStr = firstVesselAta.timetimestamp.toString().trim();
+                                        console.log('Extracted timestamp from vessel_ata[0]: ' + timestampStr);
+                                        
+                                        // Parse timestamp format: "2025-10-09 12:00:00"
+                                        if (timestampStr) {
+                                            var timestampParts = timestampStr.split(' ');
+                                            if (timestampParts.length >= 2) {
+                                                var datePart = timestampParts[0]; // "2025-10-09"
+                                                var timePart = timestampParts[1]; // "12:00:00"
+                                                
+                                                // Convert date from "2025-10-09" to "09/10/2025" (dd/MM/yyyy)
+                                                var dateParts = datePart.split('-');
+                                                if (dateParts.length === 3) {
+                                                    var formattedDate = dateParts[2] + '/' + dateParts[1] + '/' + dateParts[0]; // dd/MM/yyyy
+                                                    
+                                                    // Store in apiData for later use
+                                                    apiData.date2 = formattedDate;
+                                                    apiData.time2 = timePart;
+                                                    
+                                                    console.log('Vessel Arrival Date: ' + formattedDate + ', Vessel Arrival Time: ' + timePart);
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        console.log('vessel_ata[0] exists but timetimestamp is missing or null');
+                                    }
+                                } else {
+                                    console.log('vessel_ata is null, not an array, or empty');
                                 }
                             }
                         }
@@ -1062,9 +1060,81 @@
                             }
                         }
                         
-                        // Show alert if there were any mismatches
+                        // 7. Update Port In Date and Time from last_event[0].timestamptimezone
+                        if (apiData.date1 && apiData.time1) {
+                            var formDate1 = $('#NEWDATE1').val();
+                            var formTime1 = $('#NEWTIME1').val();
+                            
+                            var date1Updated = false;
+                            var time1Updated = false;
+                            
+                            if (formDate1 !== apiData.date1) {
+                                $('#NEWDATE1').val(apiData.date1);
+                                date1Updated = true;
+                                console.log('Port In Date updated from API. Form value: "' + formDate1 + '" -> API value: "' + apiData.date1 + '"');
+                                if (formDate1 && formDate1 !== '') {
+                                    mismatchMessages.push('Port In Date mismatch: "' + formDate1 + '" -> "' + apiData.date1 + '"');
+                                }
+                            }
+                            
+                            if (formTime1 !== apiData.time1) {
+                                $('#NEWTIME1').val(apiData.time1);
+                                time1Updated = true;
+                                console.log('Port In Time updated from API. Form value: "' + formTime1 + '" -> API value: "' + apiData.time1 + '"');
+                                if (formTime1 && formTime1 !== '') {
+                                    mismatchMessages.push('Port In Time mismatch: "' + formTime1 + '" -> "' + apiData.time1 + '"');
+                                }
+                            }
+                            
+                            if (apiData.date1 || apiData.time1) {
+                                highlightField('#NEWDATE1', 'Port In Date', apiData.date1);
+                                highlightField('#NEWTIME1', 'Port In Time', apiData.time1);
+                            }
+                            
+                            if (!date1Updated && !time1Updated) {
+                                console.log('Port In Date/Time matches. Form: "' + formDate1 + ' ' + formTime1 + '" = API: "' + apiData.date1 + ' ' + apiData.time1 + '"');
+                            }
+                        }
+                        
+                        // 8. Update Vessel Arrival Date and Time from vessel_ata[0].timetimestamp
+                        if (apiData.date2 && apiData.time2) {
+                            var formDate2 = $('#NEWDATE2').val();
+                            var formTime2 = $('#NEWTIME2').val();
+                            
+                            var date2Updated = false;
+                            var time2Updated = false;
+                            
+                            if (formDate2 !== apiData.date2) {
+                                $('#NEWDATE2').val(apiData.date2);
+                                date2Updated = true;
+                                console.log('Vessel Arrival Date updated from API. Form value: "' + formDate2 + '" -> API value: "' + apiData.date2 + '"');
+                                if (formDate2 && formDate2 !== '') {
+                                    mismatchMessages.push('Vessel Arrival Date mismatch: "' + formDate2 + '" -> "' + apiData.date2 + '"');
+                                }
+                            }
+                            
+                            if (formTime2 !== apiData.time2) {
+                                $('#NEWTIME2').val(apiData.time2);
+                                time2Updated = true;
+                                console.log('Vessel Arrival Time updated from API. Form value: "' + formTime2 + '" -> API value: "' + apiData.time2 + '"');
+                                if (formTime2 && formTime2 !== '') {
+                                    mismatchMessages.push('Vessel Arrival Time mismatch: "' + formTime2 + '" -> "' + apiData.time2 + '"');
+                                }
+                            }
+                            
+                            if (apiData.date2 || apiData.time2) {
+                                highlightField('#NEWDATE2', 'Vessel Arrival Date', apiData.date2);
+                                highlightField('#NEWTIME2', 'Vessel Arrival Time', apiData.time2);
+                            }
+                            
+                            if (!date2Updated && !time2Updated) {
+                                console.log('Vessel Arrival Date/Time matches. Form: "' + formDate2 + ' ' + formTime2 + '" = API: "' + apiData.date2 + ' ' + apiData.time2 + '"');
+                            }
+                        }
+                        
+                        // Values are updated silently without alert
                         if (mismatchMessages.length > 0) {
-                            alert('Data mismatch detected!\n\n' + mismatchMessages.join('\n') + '\n\nForm has been updated with API values.');
+                            console.log('API values updated silently. Mismatches:', mismatchMessages.join(', '));
                         }
                         
                     } catch (dataError) {
@@ -1072,7 +1142,6 @@
                     }
                 } catch (e) {
                     console.error('Error parsing LDB data:', e);
-                    $('#ldbDataBody').html('<tr><td colspan="2" style="color: red;">Error parsing JSON data: ' + e.message + '</td></tr>');
                 }
                 </text>
             }
@@ -1438,7 +1507,26 @@
                 }
             });
 
+            $('input[id$=NEWDATE1]').datepicker({
+                dateFormat: 'dd/mm/yy',
+                maxDate: new Date(),
+                onClose: function (dateText, inst) {
+                    $("#NEWDATE1").focus();
+                }
+            });
 
+            $('input[id$=NEWDATE2]').datepicker({
+                dateFormat: 'dd/mm/yy',
+                maxDate: new Date(),
+                onClose: function (dateText, inst) {
+                    $("#NEWDATE2").focus();
+                }
+            });
+
+            $('.timepicker').datetimepicker({
+                datepicker: false,
+                format: 'H:i'
+            });
 
             if ($("#RGIDID").val() != 0) {
                 //$("#GICCTLDATE").attr('readonly', 'readonly');
