@@ -527,7 +527,7 @@
                     tbody.empty();
 
                     // Reset previous highlights
-                    var highlightSelectors = ['#GIISOCODE', '#CONTNRNO', '#CONTNRSID', '#CONTNRTID', '#GICCTLDATE', '#GICCTLTIME'];
+                    var highlightSelectors = ['#GIISOCODE', '#CONTNRNO', '#CONTNRSID', '#CONTNRTID', '#GPPTYPE', '#GICCTLDATE', '#GICCTLTIME', '#VSLNAME'];
                     highlightSelectors.forEach(function (sel) {
                         $(sel).removeClass('api-updated').removeAttr('title');
                     });
@@ -645,6 +645,9 @@
                                 }
 
                                 if (portOutEvent && portOutEvent.timestamptimezone) {
+                                    if (portOutEvent.currentlocation) {
+                                        apiData.portLocation = portOutEvent.currentlocation.toString().trim();
+                                    }
                                     var timestampStr = portOutEvent.timestamptimezone.toString().trim();
                                     if (timestampStr) {
                                         var parts = timestampStr.split(' ');
@@ -655,6 +658,49 @@
                                     }
                                 } else {
                                     console.log('PORT OUT event not found in last_event or trackLog');
+                                }
+                                
+                                // Extract vessel name from vessel_eta array
+                                if (eximTrail.vessel_eta && Array.isArray(eximTrail.vessel_eta) && eximTrail.vessel_eta.length > 0) {
+                                    var vesselEta = eximTrail.vessel_eta[0];
+                                    if (vesselEta && vesselEta.vesselname) {
+                                        apiData.vesselName = vesselEta.vesselname.toString().trim();
+                                        console.log('Vessel name extracted from vessel_eta: ' + apiData.vesselName);
+                                    } else {
+                                        console.log('vessel_eta[0] exists but vesselname is missing or null');
+                                    }
+                                } else {
+                                    console.log('vessel_eta is null, not an array, or empty. vessel_eta:', eximTrail.vessel_eta);
+                                }
+                                
+                                // Also try to find VESSEL ARRIVED event to get port (orgname) as fallback
+                                function findVesselArrivedEvent(events) {
+                                    if (!events || !Array.isArray(events)) { return null; }
+                                    var bestEvent = null;
+                                    events.forEach(function (evt) {
+                                        if (evt && evt.eventname && evt.eventname.toString().toUpperCase().indexOf('VESSEL ARRIVED') !== -1) {
+                                            if (!bestEvent) {
+                                                bestEvent = evt;
+                                            } else if (evt.timetimestamp && (!bestEvent.timetimestamp || evt.timetimestamp > bestEvent.timetimestamp)) {
+                                                bestEvent = evt;
+                                            }
+                                        }
+                                    });
+                                    return bestEvent;
+                                }
+                                
+                                var vesselArrivedEvent = findVesselArrivedEvent(eximTrail.trackLog);
+                                if (!vesselArrivedEvent) {
+                                    vesselArrivedEvent = findVesselArrivedEvent(eximTrail.last_event);
+                                }
+                                
+                                if (vesselArrivedEvent) {
+                                    // Extract port from orgname
+                                    if (vesselArrivedEvent.orgname) {
+                                        apiData.vesselPort = vesselArrivedEvent.orgname.toString().trim();
+                                    }
+                                } else {
+                                    console.log('VESSEL ARRIVED event not found in trackLog or last_event');
                                 }
                             }
                         }
@@ -781,8 +827,200 @@
                                 console.log('Container Type "' + apiData.containerType + '" not found in dropdown options');
                             }
                         }
+
+                        // 5. Compare and update Port (dropdown) - from PORT OUT event
+                        if (apiData.portLocation) {
+                            var portMatched = false;
+                            var apiPortText = apiData.portLocation.toUpperCase();
+                            $('#GPPTYPE option').each(function () {
+                                var optionText = $(this).text().toString().trim();
+                                var optionValue = $(this).val();
+                                if (!optionText) { return; }
+                                var optionTextUpper = optionText.toUpperCase();
+                                if (apiPortText.indexOf(optionTextUpper) !== -1 || optionTextUpper.indexOf(apiPortText) !== -1) {
+                                    var formPort = $('#GPPTYPE').val();
+                                    var formPortText = $('#GPPTYPE option:selected').text();
+                                    if (formPort !== optionValue) {
+                                        $('#GPPTYPE').val(optionValue).trigger('change');
+                                        var selectedText = $('#GPPTYPE option:selected').text();
+                                        console.log('Port updated from API (PORT OUT). Form value: "' + formPortText + '" -> API value: "' + apiData.portLocation + '"');
+                                        if (formPort && formPort !== '') {
+                                            mismatchMessages.push('Port mismatch: "' + formPortText + '" -> "' + apiData.portLocation + '"');
+                                        }
+                                        highlightField('#GPPTYPE', 'Port', selectedText);
+                                    } else {
+                                        console.log('Port matches. Form value: "' + optionText + '" = API value: "' + apiData.portLocation + '"');
+                                        highlightField('#GPPTYPE', 'Port', optionText);
+                                    }
+                                    portMatched = true;
+                                    return false;
+                                }
+                            });
+                            if (!portMatched) {
+                                console.log('Port "' + apiData.portLocation + '" not found in dropdown options');
+                            }
+                        }
                         
-                        // 5. Compare and update Port Out Date/Time
+                        // 5b. Compare and update Port (dropdown) - from VESSEL ARRIVED event (orgname) - takes priority
+                        if (apiData.vesselPort) {
+                            var vesselPortMatched = false;
+                            var apiVesselPortText = apiData.vesselPort.toUpperCase();
+                            $('#GPPTYPE option').each(function () {
+                                var optionText = $(this).text().toString().trim();
+                                var optionValue = $(this).val();
+                                if (!optionText) { return; }
+                                var optionTextUpper = optionText.toUpperCase();
+                                // Match by checking if orgname contains port code or port code is in orgname
+                                if (apiVesselPortText.indexOf(optionTextUpper) !== -1 || optionTextUpper.indexOf(apiVesselPortText) !== -1) {
+                                    var formPort = $('#GPPTYPE').val();
+                                    var formPortText = $('#GPPTYPE option:selected').text();
+                                    if (formPort !== optionValue) {
+                                        $('#GPPTYPE').val(optionValue).trigger('change');
+                                        var selectedText = $('#GPPTYPE option:selected').text();
+                                        console.log('Port updated from API (VESSEL ARRIVED). Form value: "' + formPortText + '" -> API value: "' + apiData.vesselPort + '"');
+                                        if (formPort && formPort !== '') {
+                                            mismatchMessages.push('Port mismatch: "' + formPortText + '" -> "' + apiData.vesselPort + '"');
+                                        }
+                                        highlightField('#GPPTYPE', 'Port', selectedText);
+                                    } else {
+                                        console.log('Port matches. Form value: "' + optionText + '" = API value: "' + apiData.vesselPort + '"');
+                                        highlightField('#GPPTYPE', 'Port', optionText);
+                                    }
+                                    vesselPortMatched = true;
+                                    return false;
+                                }
+                            });
+                            if (!vesselPortMatched) {
+                                console.log('Port "' + apiData.vesselPort + '" not found in dropdown options');
+                            }
+                        }
+                        
+                        // 5c. Compare and update Vessel Name (text field with autocomplete)
+                        if (apiData.vesselName) {
+                            var formVesselName = $('#VSLNAME').val();
+                            if (formVesselName) {
+                                formVesselName = formVesselName.toString().trim();
+                            }
+                            var apiVesselNameStr = apiData.vesselName.toString().trim();
+                            
+                            console.log('Processing Vessel Name from API. API value: "' + apiVesselNameStr + '", Form value: "' + formVesselName + '"');
+                            
+                            highlightField('#VSLNAME', 'Vessel Name', apiVesselNameStr);
+                            
+                            if (formVesselName !== apiVesselNameStr) {
+                                // Search for the vessel in autocomplete source and set it properly
+                                var vesselAutocompleteUrl = $('#VSLNAME').data('autocomplete-url');
+                                console.log('Vessel autocomplete URL: ' + vesselAutocompleteUrl);
+                                
+                                if (vesselAutocompleteUrl) {
+                                    $.ajax({
+                                        url: vesselAutocompleteUrl,
+                                        type: "POST",
+                                        dataType: "json",
+                                        data: { term: apiVesselNameStr },
+                                        success: function (data) {
+                                            console.log('Autocomplete search response for "' + apiVesselNameStr + '":', data);
+                                            var vesselMatched = false;
+                                            if (data && data.length > 0) {
+                                                // Try to find exact match first
+                                                for (var i = 0; i < data.length; i++) {
+                                                    var item = data[i];
+                                                    var itemLabel = '';
+                                                    var itemId = '';
+                                                    
+                                                    // Parse the autocomplete response format
+                                                    if (Array.isArray(item)) {
+                                                        itemLabel = item[0] ? item[0].toString().trim() : '';
+                                                        itemId = item[1] ? item[1].toString().trim() : '';
+                                                    } else if (item.label) {
+                                                        itemLabel = item.label.toString().trim();
+                                                        itemId = item.id ? item.id.toString().trim() : '';
+                                                    } else if (item.VSLDESC) {
+                                                        itemLabel = item.VSLDESC.toString().trim();
+                                                        itemId = item.VSLID ? item.VSLID.toString().trim() : '';
+                                                    }
+                                                    
+                                                    console.log('Checking autocomplete item: label="' + itemLabel + '", id="' + itemId + '"');
+                                                    
+                                                    // Check for exact or close match
+                                                    if (itemLabel.toUpperCase() === apiVesselNameStr.toUpperCase() || 
+                                                        itemLabel.toUpperCase().indexOf(apiVesselNameStr.toUpperCase()) !== -1 ||
+                                                        apiVesselNameStr.toUpperCase().indexOf(itemLabel.toUpperCase()) !== -1) {
+                                                        // Disable autocomplete change validation temporarily
+                                                        var $vslNameField = $('#VSLNAME');
+                                                        var $vslIdField = $('#VSLID');
+                                                        
+                                                        // Unbind the change event that validates
+                                                        $vslNameField.off('change');
+                                                        
+                                                        // Set both VSLNAME and VSLID
+                                                        $vslNameField.val(itemLabel);
+                                                        if (itemId) {
+                                                            $vslIdField.val(itemId);
+                                                        }
+                                                        
+                                                        // Re-bind change event after a delay
+                                                        setTimeout(function() {
+                                                            // The autocomplete will re-attach its handlers
+                                                        }, 500);
+                                                        
+                                                        vesselMatched = true;
+                                                        console.log('Vessel Name updated from API (matched in autocomplete). Form value: "' + formVesselName + '" -> API value: "' + itemLabel + '" (ID: ' + itemId + ')');
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            
+                                            if (!vesselMatched) {
+                                                // If no match found, set the value directly anyway
+                                                var $vslNameField = $('#VSLNAME');
+                                                // Unbind the change event that validates
+                                                $vslNameField.off('change');
+                                                $vslNameField.val(apiVesselNameStr);
+                                                console.log('Vessel Name updated from API (no autocomplete match found, set directly). Form value: "' + formVesselName + '" -> API value: "' + apiVesselNameStr + '"');
+                                                
+                                                // Re-bind after delay
+                                                setTimeout(function() {
+                                                    // The autocomplete will re-attach its handlers
+                                                }, 500);
+                                            }
+                                            
+                                            if (formVesselName && formVesselName !== '') {
+                                                mismatchMessages.push('Vessel Name mismatch: "' + formVesselName + '" -> "' + apiVesselNameStr + '"');
+                                            } else {
+                                                console.log('Vessel Name populated from API (form was empty)');
+                                            }
+                                        },
+                                        error: function (xhr, status, error) {
+                                            console.error('Autocomplete search error:', status, error);
+                                            // If autocomplete search fails, set value directly
+                                            var $vslNameField = $('#VSLNAME');
+                                            $vslNameField.off('change');
+                                            $vslNameField.val(apiVesselNameStr);
+                                            console.log('Vessel Name updated from API (autocomplete search failed, set directly). Form value: "' + formVesselName + '" -> API value: "' + apiVesselNameStr + '"');
+                                            if (formVesselName && formVesselName !== '') {
+                                                mismatchMessages.push('Vessel Name mismatch: "' + formVesselName + '" -> "' + apiVesselNameStr + '"');
+                                            }
+                                        }
+                                    });
+                                } else {
+                                    // No autocomplete URL, set directly
+                                    var $vslNameField = $('#VSLNAME');
+                                    $vslNameField.off('change');
+                                    $vslNameField.val(apiVesselNameStr);
+                                    console.log('Vessel Name updated from API (no autocomplete URL). Form value: "' + formVesselName + '" -> API value: "' + apiVesselNameStr + '"');
+                                    if (formVesselName && formVesselName !== '') {
+                                        mismatchMessages.push('Vessel Name mismatch: "' + formVesselName + '" -> "' + apiVesselNameStr + '"');
+                                    }
+                                }
+                            } else {
+                                console.log('Vessel Name matches. Form value: "' + formVesselName + '" = API value: "' + apiVesselNameStr + '"');
+                            }
+                        } else {
+                            console.log('apiData.vesselName is empty or null. apiData:', apiData);
+                        }
+                        
+                        // 6. Compare and update Port Out Date/Time
                         if (apiData.portOutDate && apiData.portOutTime) {
                             // Convert date format from "2025-11-18" to "18/11/2025" (dd/MM/yyyy)
                             var dateParts = apiData.portOutDate.split('-');
