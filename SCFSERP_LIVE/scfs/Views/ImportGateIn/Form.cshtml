@@ -25,6 +25,13 @@
         font-weight: bold;
         color:red;
     }
+
+    .api-updated {
+        border-color: #f0ad4e !important;
+        box-shadow: 0 0 6px rgba(240, 173, 78, 0.6);
+        background-color: #fff9ef !important;
+        transition: background-color 0.3s ease, border-color 0.3s ease;
+    }
 </style>
 <section id="main-content">
     <div class="col-md-12">
@@ -63,7 +70,7 @@
                                             <div class="col-md-2">
                                                 <div class="form-group">
                                                     <label>In Time<span class="required-field"></span> </label>
-                                                    @Html.TextBoxFor(model => Model.GITIME, "{0:HH:mm:ss}", new { @class = "form-control timepicker GITIME", @id = "GITIME", @data_val = false, tabindex = "1" })
+                                                    @Html.TextBoxFor(model => Model.GITIME, "{0:HH:mm:ss}", new { @class = "form-control GITIME", @id = "GITIME", @data_val = false, tabindex = "1" })
                                                 </div>
                                             </div>
                                             <div class="col-md-2">
@@ -78,7 +85,7 @@
                                                 <div class="form-group">
                                                     <label>Port Out Time<span class="required-field"></span></label>
 
-                                                    @Html.TextBoxFor(model => Model.GICCTLTIME, "{0:HH:mm:ss}", new { @class = "form-control timepicker GICCTLTIME", @id = "GICCTLTIME", @data_val = false, tabindex = "2" })
+                                                    @Html.TextBoxFor(model => Model.GICCTLTIME, "{0:HH:mm:ss}", new { @class = "form-control GICCTLTIME", @id = "GICCTLTIME", @data_val = false, tabindex = "2" })
                                                 </div>
                                             </div>
                                             <div class="col-md-2 hidden">
@@ -463,10 +470,376 @@
             </div>
         </div>
     </div>
+
+    @* LDB API Data Display Section *@
+    @if (ViewBag.LdbData != null)
+    {
+        <div class="col-md-12" style="margin-top: 20px;">
+            <div class="row">
+                <div class="col-lg-12">
+                    <div class="box">
+                        <div class="box-header">
+                            <div class="box-name">
+                                <i class="glyphicon glyphicon-list-alt"></i>
+                                <strong>ULIP LDB API Response Data</strong>
+                            </div>
+                        </div>
+                        <div class="box-content">
+                            <div class="table-responsive">
+                                <table class="table table-bordered table-striped" id="ldbDataTable">
+                                    <thead>
+                                        <tr>
+                                            <th style="width: 30%;">Field</th>
+                                            <th style="width: 70%;">Value</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="ldbDataBody">
+                                        @* Data will be populated by JavaScript *@
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div style="margin-top: 15px;">
+                                <strong>Raw JSON:</strong>
+                                <pre id="ldbRawJson" style="background-color: #f5f5f5; padding: 10px; border: 1px solid #ddd; border-radius: 4px; max-height: 300px; overflow-y: auto;">@ViewBag.LdbData</pre>
+                            </div>
+                            <script type="application/json" id="ldbDataJson">@Html.Raw(ViewBag.LdbData)</script>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
 </section>
 
 @section Scripts {
     <script type="text/javascript" src="~/Scripts/CommonValidation.js"></script>
+
+    <script>
+        // Parse and display LDB API data
+        $(document).ready(function () {
+            @if (ViewBag.LdbData != null)
+            {
+                <text>
+                try {
+                    var ldbDataJson = $('#ldbDataJson').text();
+                    var ldbData = JSON.parse(ldbDataJson);
+                    var tbody = $('#ldbDataBody');
+                    tbody.empty();
+
+                    // Reset previous highlights
+                    var highlightSelectors = ['#GIISOCODE', '#CONTNRNO', '#CONTNRSID', '#CONTNRTID', '#GICCTLDATE', '#GICCTLTIME'];
+                    highlightSelectors.forEach(function (sel) {
+                        $(sel).removeClass('api-updated').removeAttr('title');
+                    });
+                    
+                    // Function to recursively display JSON object
+                    function displayJsonObject(obj, prefix) {
+                        prefix = prefix || '';
+                        $.each(obj, function(key, value) {
+                            var displayKey = prefix ? prefix + '.' + key : key;
+                            var displayValue = '';
+                            
+                            if (value === null || value === undefined) {
+                                displayValue = '<span style="color: #999;">null</span>';
+                            } else if (typeof value === 'object' && !Array.isArray(value)) {
+                                // Nested object - create a row with expandable content
+                                var row = $('<tr></tr>');
+                                row.append($('<td style="font-weight: bold; color: #333;">' + displayKey + '</td>'));
+                                row.append($('<td><span style="color: #666;">Object {' + Object.keys(value).length + ' properties}</span></td>'));
+                                tbody.append(row);
+                                // Recursively display nested properties
+                                displayJsonObject(value, displayKey);
+                            } else if (Array.isArray(value)) {
+                                // Array - show count and expandable content
+                                var row = $('<tr></tr>');
+                                row.append($('<td style="font-weight: bold; color: #333;">' + displayKey + '</td>'));
+                                row.append($('<td><span style="color: #666;">Array [' + value.length + ' items]</span></td>'));
+                                tbody.append(row);
+                                // Display array items
+                                $.each(value, function(index, item) {
+                                    if (typeof item === 'object') {
+                                        displayJsonObject(item, displayKey + '[' + index + ']');
+                                    } else {
+                                        var itemRow = $('<tr></tr>');
+                                        itemRow.append($('<td style="padding-left: 20px; color: #666;">' + displayKey + '[' + index + ']</td>'));
+                                        itemRow.append($('<td>' + String(item) + '</td>'));
+                                        tbody.append(itemRow);
+                                    }
+                                });
+                            } else {
+                                // Simple value
+                                displayValue = String(value);
+                                if (displayValue.length > 100) {
+                                    displayValue = displayValue.substring(0, 100) + '...';
+                                }
+                            }
+                            
+                            if (displayValue !== '') {
+                                var row = $('<tr></tr>');
+                                row.append($('<td style="font-weight: bold; color: #333;">' + displayKey + '</td>'));
+                                row.append($('<td>' + displayValue + '</td>'));
+                                tbody.append(row);
+                            }
+                        });
+                    }
+                    
+                    // Start displaying the JSON data
+                    displayJsonObject(ldbData);
+
+                    function highlightField(selector, fieldName, apiValue) {
+                        var $el = $(selector);
+                        if ($el.length) {
+                            $el.addClass('api-updated');
+                            if (apiValue !== undefined && apiValue !== null && apiValue !== '') {
+                                $el.attr('title', fieldName + ' (API): ' + apiValue);
+                            } else {
+                                $el.removeAttr('title');
+                            }
+                        }
+                    }
+                    
+                    // Format the raw JSON display
+                    try {
+                        var formattedJson = JSON.stringify(ldbData, null, 2);
+                        $('#ldbRawJson').text(formattedJson);
+                    } catch (e) {
+                        console.error('Error formatting JSON:', e);
+                    }
+                    
+                    // Extract and compare data from API response
+                    try {
+                        var apiData = {};
+                        
+                        // Try to get data from the JSON structure
+                        // Path: response[0].response.eximContainerTrail.cntrDetail
+                        if (ldbData && ldbData.response && Array.isArray(ldbData.response) && ldbData.response.length > 0) {
+                            var firstResponse = ldbData.response[0];
+                            if (firstResponse && firstResponse.response && firstResponse.response.eximContainerTrail) {
+                                var eximTrail = firstResponse.response.eximContainerTrail;
+                                if (eximTrail.cntrDetail) {
+                                    var cntrDetail = eximTrail.cntrDetail;
+                                    apiData.isoCode = cntrDetail.isocode ? cntrDetail.isocode.toString().trim() : null;
+                                    apiData.containerNo = cntrDetail.cntrno ? cntrDetail.cntrno.toString().trim() : null;
+                                    apiData.containerSize = cntrDetail.cntrsize ? cntrDetail.cntrsize.toString().trim() : null;
+                                    apiData.containerType = cntrDetail.containertype ? cntrDetail.containertype.toString().trim() : null;
+                                }
+                                
+                                function findPortOutEvent(events) {
+                                    if (!events || !Array.isArray(events)) { return null; }
+                                    var bestEvent = null;
+                                    events.forEach(function (evt) {
+                                        if (evt && evt.eventname && evt.eventname.toString().toUpperCase().indexOf('PORT OUT') !== -1) {
+                                            if (!bestEvent) {
+                                                bestEvent = evt;
+                                            } else if (evt.timestamptimezone && (!bestEvent.timestamptimezone || evt.timestamptimezone > bestEvent.timestamptimezone)) {
+                                                bestEvent = evt;
+                                            }
+                                        }
+                                    });
+                                    return bestEvent;
+                                }
+
+                                var portOutEvent = findPortOutEvent(eximTrail.last_event);
+                                if (!portOutEvent) {
+                                    portOutEvent = findPortOutEvent(eximTrail.trackLog);
+                                }
+
+                                if (portOutEvent && portOutEvent.timestamptimezone) {
+                                    var timestampStr = portOutEvent.timestamptimezone.toString().trim();
+                                    if (timestampStr) {
+                                        var parts = timestampStr.split(' ');
+                                        if (parts.length >= 2) {
+                                            apiData.portOutDate = parts[0];
+                                            apiData.portOutTime = parts[1];
+                                        }
+                                    }
+                                } else {
+                                    console.log('PORT OUT event not found in last_event or trackLog');
+                                }
+                            }
+                        }
+                        
+                        // Helper function to update field and show notification
+                        function updateField(fieldId, apiValue, fieldName, isDropdown) {
+                            var formValue = $('#' + fieldId).val();
+                            if (formValue) {
+                                formValue = formValue.toString().trim();
+                            }
+                            var apiValueStr = apiValue != null ? apiValue.toString().trim() : apiValue;
+                            highlightField('#' + fieldId, fieldName, apiValueStr);
+                            
+                            if (formValue !== apiValueStr) {
+                                if (isDropdown) {
+                                        $('#' + fieldId).val(apiValueStr).trigger('change');
+                                } else {
+                                    $('#' + fieldId).val(apiValueStr);
+                                }
+                                console.log(fieldName + ' updated from API. Form value: "' + formValue + '" -> API value: "' + apiValueStr + '"');
+                                
+                                if (formValue && formValue !== '') {
+                                    return fieldName + ' mismatch: "' + formValue + '" -> "' + apiValueStr + '"';
+                                } else {
+                                    console.log(fieldName + ' populated from API (form was empty)');
+                                    return null;
+                                }
+                            } else {
+                                console.log(fieldName + ' matches. Form value: "' + formValue + '" = API value: "' + apiValueStr + '"');
+                                return null;
+                            }
+                        }
+                        
+                        var mismatchMessages = [];
+                        
+                        // 1. Compare and update ISO Code
+                        if (apiData.isoCode) {
+                            var msg = updateField('GIISOCODE', apiData.isoCode, 'ISO Code', false);
+                            if (msg) mismatchMessages.push(msg);
+                        }
+                        
+                        // 2. Compare and update Container Number
+                        if (apiData.containerNo) {
+                            var msg = updateField('CONTNRNO', apiData.containerNo, 'Container Number', false);
+                            if (msg) mismatchMessages.push(msg);
+                        }
+                        
+                        // 3. Compare and update Container Size (dropdown)
+                        if (apiData.containerSize) {
+                            // Find dropdown option that matches the size
+                            var sizeMatched = false;
+                            var apiSizeNum = parseInt(apiData.containerSize);
+                            
+                            $('#CONTNRSID option').each(function() {
+                                var optionText = $(this).text().toString().trim();
+                                var optionValue = $(this).val();
+                                
+                                // Check if option text contains the size number (e.g., "20", "40", "45")
+                                // Also check if the value itself matches the size number
+                                var optionTextNum = parseInt(optionText);
+                                if ((!isNaN(optionTextNum) && optionTextNum === apiSizeNum) || 
+                                    optionText.indexOf(apiData.containerSize) !== -1 || 
+                                    optionValue === apiData.containerSize ||
+                                    parseInt(optionValue) === apiSizeNum) {
+                                    var formSize = $('#CONTNRSID').val();
+                                    var formSizeText = $('#CONTNRSID option:selected').text();
+                                    
+                                    var sizeDisplayText = optionText;
+                                    if (formSize !== optionValue) {
+                                        $('#CONTNRSID').val(optionValue).trigger('change');
+                                        formSizeText = $('#CONTNRSID option:selected').text();
+                                        sizeDisplayText = formSizeText;
+                                        console.log('Container Size updated from API. Form value: "' + formSizeText + '" -> API value: "' + apiData.containerSize + '"');
+                                        
+                                        if (formSize && formSize !== '') {
+                                            mismatchMessages.push('Container Size mismatch: "' + formSizeText + '" -> "' + apiData.containerSize + '"');
+                                        }
+                                    } else {
+                                        console.log('Container Size matches. Form value: "' + optionText + '" = API value: "' + apiData.containerSize + '"');
+                                    }
+                                    highlightField('#CONTNRSID', 'Container Size', sizeDisplayText);
+                                    sizeMatched = true;
+                                    return false; // break
+                                }
+                            });
+                            
+                            if (!sizeMatched) {
+                                console.log('Container Size "' + apiData.containerSize + '" not found in dropdown options');
+                            }
+                        }
+                        
+                        // 4. Compare and update Container Type (dropdown)
+                        if (apiData.containerType) {
+                            // Find dropdown option that matches the type text
+                            var typeMatched = false;
+                            $('#CONTNRTID option').each(function() {
+                                var optionText = $(this).text().toString().trim();
+                                var optionValue = $(this).val();
+                                
+                                // Check if option text matches or contains the container type
+                                if (optionText.toUpperCase().indexOf(apiData.containerType.toUpperCase()) !== -1 || 
+                                    apiData.containerType.toUpperCase().indexOf(optionText.toUpperCase()) !== -1) {
+                                    var formType = $('#CONTNRTID').val();
+                                    var typeDisplayText = optionText;
+                                    if (formType !== optionValue) {
+                                        $('#CONTNRTID').val(optionValue).trigger('change');
+                                        var formTypeText = $('#CONTNRTID option:selected').text();
+                                        typeDisplayText = formTypeText;
+                                        console.log('Container Type updated from API. Form value: "' + formTypeText + '" -> API value: "' + apiData.containerType + '"');
+                                        
+                                        if (formType && formType !== '') {
+                                            mismatchMessages.push('Container Type mismatch: "' + formTypeText + '" -> "' + apiData.containerType + '"');
+                                        }
+                                    } else {
+                                        console.log('Container Type matches. Form value: "' + optionText + '" = API value: "' + apiData.containerType + '"');
+                                    }
+                                    highlightField('#CONTNRTID', 'Container Type', typeDisplayText);
+                                    typeMatched = true;
+                                    return false; // break
+                                }
+                            });
+                            
+                            if (!typeMatched) {
+                                console.log('Container Type "' + apiData.containerType + '" not found in dropdown options');
+                            }
+                        }
+                        
+                        // 5. Compare and update Port Out Date/Time
+                        if (apiData.portOutDate && apiData.portOutTime) {
+                            // Convert date format from "2025-11-18" to "18/11/2025" (dd/MM/yyyy)
+                            var dateParts = apiData.portOutDate.split('-');
+                            if (dateParts.length === 3) {
+                                var formattedDate = dateParts[2] + '/' + dateParts[1] + '/' + dateParts[0]; // dd/MM/yyyy
+                                
+                                var formPortOutDate = $('#GICCTLDATE').val();
+                                var formPortOutTime = $('#GICCTLTIME').val();
+                                
+                                var dateUpdated = false;
+                                var timeUpdated = false;
+                                
+                                if (formPortOutDate !== formattedDate) {
+                                    $('#GICCTLDATE').val(formattedDate);
+                                    dateUpdated = true;
+                                    console.log('Port Out Date updated from API. Form value: "' + formPortOutDate + '" -> API value: "' + formattedDate + '"');
+                                    if (formPortOutDate && formPortOutDate !== '') {
+                                        mismatchMessages.push('Port Out Date mismatch: "' + formPortOutDate + '" -> "' + formattedDate + '"');
+                                    }
+                                }
+                                
+                                if (formPortOutTime !== apiData.portOutTime) {
+                                    $('#GICCTLTIME').val(apiData.portOutTime);
+                                    timeUpdated = true;
+                                    console.log('Port Out Time updated from API. Form value: "' + formPortOutTime + '" -> API value: "' + apiData.portOutTime + '"');
+                                    if (formPortOutTime && formPortOutTime !== '') {
+                                        mismatchMessages.push('Port Out Time mismatch: "' + formPortOutTime + '" -> "' + apiData.portOutTime + '"');
+                                    }
+                                }
+
+                        if (apiData.portOutDate || apiData.portOutTime) {
+                            highlightField('#GICCTLDATE', 'Port Out Date', formattedDate);
+                            highlightField('#GICCTLTIME', 'Port Out Time', apiData.portOutTime);
+                        }
+                                
+                                if (!dateUpdated && !timeUpdated) {
+                                    console.log('Port Out Date/Time matches. Form: "' + formPortOutDate + ' ' + formPortOutTime + '" = API: "' + formattedDate + ' ' + apiData.portOutTime + '"');
+                                }
+                            }
+                        }
+                        
+                        // Show alert if there were any mismatches
+                        if (mismatchMessages.length > 0) {
+                            alert('Data mismatch detected!\n\n' + mismatchMessages.join('\n') + '\n\nForm has been updated with API values.');
+                        }
+                        
+                    } catch (dataError) {
+                        console.error('Error comparing API data:', dataError);
+                    }
+                } catch (e) {
+                    console.error('Error parsing LDB data:', e);
+                    $('#ldbDataBody').html('<tr><td colspan="2" style="color: red;">Error parsing JSON data: ' + e.message + '</td></tr>');
+                }
+                </text>
+            }
+        });
+    </script>
 
     <script>
 
@@ -872,10 +1245,6 @@
             $(".datepicker").removeAttr('GIDATE').removeClass('hasDatepicker');
             $(".datepicker").removeAttr('GICCTLDATE').removeClass('hasDatepicker');
             $(".datepicker").datepicker({ dateFormat: 'dd/mm/yy' });
-            $('.timepicker').datetimepicker({
-                datepicker: false,
-                format: 'H:i'
-            });
             $("#BOEDATE").datepicker({ dateFormat: 'dd/mm/yy', maxDate: '+1d' });
             $("#IGMDATE").datepicker({ dateFormat: 'dd/mm/yy', maxDate: '+1d' });
 
@@ -951,41 +1320,43 @@
                     }
                 }
                 else {
+                    // Set default date/time only if the fields are empty
+                    var currentPortDate = $("#GICCTLDATE").val();
+                    var currentPortTime = $("#GICCTLTIME").val();
+                    var currentInTime = $("#GITIME").val();
 
+                    if (!currentPortDate || !currentPortTime || !currentInTime) {
+                        var dt = new Date();
 
-                    var dt = new Date();
+                        var year = dt.getFullYear();
+                        var month = (dt.getMonth() + 1).toString();
+                        var day = dt.getDate().toString();
 
-                    var year = dt.getFullYear();
-                    var month = (dt.getMonth() + 1).toString();
-                    var day = dt.getDate().toString();
+                        if (month < 10) month = "0" + month;
+                        if (day < 10) day = "0" + day;
 
-                    if (month < 10) month = "0" + month;
-                    if (day < 10) day = "0" + day;
+                        var date = day + '/' + month + '/' + year;
 
-                    //var month = dt.getMonth() + 1;
-                    //var date = dt.getDate() + "/" + month + "/" + dt.getFullYear();
-                    console.log(year + '/' + month + '/' + day);
+                        var hours = dt.getHours();
+                        var minutes = dt.getMinutes();
+                        var seconds = dt.getSeconds();
 
-                    var date = day + '/' + month + '/' + year;
+                        if (hours < 10) hours = "0" + hours;
+                        if (minutes < 10) minutes = "0" + minutes;
+                        if (seconds < 10) seconds = "0" + seconds;
 
-                    var hours = dt.getHours();
-                    var minutes = dt.getMinutes();
-                    var seconds = dt.getSeconds();
+                        var time = hours + ':' + minutes + ':' + seconds;
 
-                    if (hours < 10) hours = "0" + hours;
-                    if (minutes < 10) minutes = "0" + minutes;
-                    if (seconds < 10) seconds = "0" + seconds;
-
-                    //var time = dt.getHours() + ":" + dt.getMinutes() + ":" + dt.getSeconds();
-                    console.log(hours + ':' + minutes + ':' + seconds);
-
-                    var time = hours + ':' + minutes + ':' + seconds;
-                    var datetme = time;
-                    //$(".datepicker").val(date);
-
-                    //$("#GIDATE").val(date);
-                    $("#GICCTLDATE").val(date);
-                    $(".timepicker").val(datetme);
+                        if (!currentPortDate) {
+                            $("#GICCTLDATE").val(date);
+                        }
+                        if (!currentInTime) {
+                            $("#GITIME").val(time);
+                        }
+                        if (!currentPortTime) {
+                            $("#GICCTLTIME").val(time);
+                        }
+                    }
                 }
                 //$('.time').timepicker();
             });

@@ -185,6 +185,19 @@ namespace scfs_erp.Controllers.Import
             }
             else { GID = Convert.ToInt32(id); RGId = 0; ginty = "GateIn"; Session["GTY"] = ginty; }
 
+            // Read LDB API data from Session
+            string ldbDataJson = Session["LDBData"] as string;
+            if (!string.IsNullOrEmpty(ldbDataJson))
+            {
+                ViewBag.LdbData = ldbDataJson;
+                // Clear the session after reading to avoid showing stale data on page refresh
+                Session["LDBData"] = null;
+            }
+            else
+            {
+                ViewBag.LdbData = null;
+            }
+
             //tab.GITIME = DateTime.Now;
             //tab.GICCTLTIME = DateTime.Now;
             //tab.IGMDATE = DateTime.Now.Date;

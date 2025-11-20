@@ -640,5 +640,36 @@ namespace scfs_erp.Controllers.Import
             }
         }
         #endregion
+
+        #region Store LDB Data in Session
+        [HttpPost]
+        public JsonResult StoreLDBDataInSession()
+        {
+            try
+            {
+                // Read JSON from request body
+                string requestBody = "";
+                using (var reader = new System.IO.StreamReader(Request.InputStream))
+                {
+                    requestBody = reader.ReadToEnd();
+                }
+                
+                if (!string.IsNullOrEmpty(requestBody))
+                {
+                    // Store the LDB data in Session
+                    Session["LDBData"] = requestBody;
+                    return Json(new { success = true, message = "LDB data stored successfully" }, JsonRequestBehavior.AllowGet);
+                }
+                else
+                {
+                    return Json(new { success = false, message = "No data received" }, JsonRequestBehavior.AllowGet);
+                }
+            }
+            catch (Exception ex)
+            {
+                return Json(new { success = false, message = ex.Message }, JsonRequestBehavior.AllowGet);
+            }
+        }
+        #endregion
     }
 }

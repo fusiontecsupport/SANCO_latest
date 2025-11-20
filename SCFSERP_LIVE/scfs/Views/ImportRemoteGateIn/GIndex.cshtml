@@ -1,4 +1,4 @@
-﻿
+
 @model IEnumerable<scfs_erp.Models.RemoteGateIn>
 
 
@@ -414,8 +414,32 @@
                                             var ldbResultText = JSON.stringify(ldbResponse, null, 2);
                                             alert("LDB API Result:\n" + ldbResultText);
                                             
-                                            // Navigate to the form after showing second alert
-                                            window.location.href = originalHref;
+                                            // Store LDB data in Session via AJAX call
+                                            var ldbDataJson = JSON.stringify(ldbResponse);
+                                            var storeLdbUrl = "@Url.Action("StoreLDBDataInSession", "ImportRemoteGateIn")";
+                                            
+                                            $.ajax({
+                                                url: storeLdbUrl,
+                                                type: "POST",
+                                                contentType: "application/json",
+                                                data: ldbDataJson,
+                                                dataType: "json",
+                                                success: function (storeResponse) {
+                                                    if (storeResponse.success) {
+                                                        // Navigate to the form after storing data in Session
+                                                        window.location.href = originalHref;
+                                                    } else {
+                                                        alert("Error storing LDB data: " + storeResponse.message);
+                                                        // Still navigate to form
+                                                        window.location.href = originalHref;
+                                                    }
+                                                },
+                                                error: function (xhr, status, error) {
+                                                    console.error("Error storing LDB data:", error);
+                                                    // Still navigate to form even if storage fails
+                                                    window.location.href = originalHref;
+                                                }
+                                            });
                                         },
                                         error: function (xhr, status, error) {
                                             btn.prop("disabled", false).html(originalText);
@@ -473,3 +497,4 @@
         });
     </script>
 }
+
