@@ -6,8 +6,10 @@ using scfs_erp.Models;
 using System;
 using System.Collections.Generic;
 using System.Configuration;
+using System.Data.Entity;
 using System.Data.SqlClient;
 using System.Linq;
+using System.Reflection;
 using System.Web;
 using System.Web.Mvc;
 using scfs.Data;
@@ -281,9 +283,22 @@ namespace scfs_erp.Controllers.Import
             string todaydt = Convert.ToString(DateTime.Now);
             string todayd = Convert.ToString(DateTime.Now.Date);
 
+            string userId = Session["CUSRID"]?.ToString() ?? "";
+            AuthorizationSlipMaster before = null;
+
             if (ASLMID != 0)
             {
                 authorizatioslipmaster = context.authorizatioslipmaster.Find(ASLMID);
+                // Capture before state for edit logging AFTER loading the entity
+                try
+                {
+                    before = context.authorizatioslipmaster.AsNoTracking().FirstOrDefault(x => x.ASLMID == ASLMID);
+                    if (before != null)
+                    {
+                        EnsureBaselineVersionZero(before, userId);
+                    }
+                }
+                catch { /* ignore if baseline creation fails */ }
             }
 
             authorizatioslipmaster.COMPYID = Convert.ToInt32(Session["compyid"]);
@@ -337,6 +352,10 @@ namespace scfs_erp.Controllers.Import
                 authorizatioslipmaster.ASLMTIME = Convert.ToDateTime(todaydt);
             }
 
+            // Calculate version once before any logging to ensure master and detail edits use the same version
+            // Note: For new records, ASLMDNO will be set after SaveChanges, so we'll calculate version after that
+            int nextVersion = 1;
+
             if (ASLMID == 0)
             {
 
@@ -347,13 +366,49 @@ namespace scfs_erp.Controllers.Import
                 authorizatioslipmaster.ASLMDNO = prfx.ToString();
                 context.authorizatioslipmaster.Add(authorizatioslipmaster);
                 context.SaveChanges();
+                
+                // Calculate version for new record (after ASLMDNO is set)
+                nextVersion = CalculateNextVersion(authorizatioslipmaster.ASLMDNO);
+                
+                // Create baseline for new record
+                try
+                {
+                    var newRecord = context.authorizatioslipmaster.AsNoTracking().FirstOrDefault(x => x.ASLMID == authorizatioslipmaster.ASLMID);
+                    if (newRecord != null)
+                    {
+                        EnsureBaselineVersionZero(newRecord, userId);
+                    }
+                }
+                catch { /* ignore baseline creation errors */ }
             }
             else
             {
                 context.Entry(authorizatioslipmaster).State = System.Data.Entity.EntityState.Modified;
                 context.SaveChanges();
+                
+                // Calculate version for existing record
+                nextVersion = CalculateNextVersion(authorizatioslipmaster.ASLMDNO);
+                
+                // Log changes after successful save - use authorizatioslipmaster directly since it has the updated values after SaveChanges
+                if (before != null)
+                {
+                    try
+                    {
+                        System.Diagnostics.Debug.WriteLine($"ImportLoadSlip SAVE: ASLMID={authorizatioslipmaster.ASLMID}, ASLMDNO={authorizatioslipmaster.ASLMDNO}, calling LogLoadSlipEdits");
+                        LogLoadSlipEdits(before, authorizatioslipmaster, userId, nextVersion);
+                        System.Diagnostics.Debug.WriteLine($"LogLoadSlipEdits completed for ASLMID={authorizatioslipmaster.ASLMID}");
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"ImportLoadSlip edit logging failed: {ex.Message}");
+                        System.Diagnostics.Debug.WriteLine($"Stack trace: {ex.StackTrace}");
+                    }
+                }
+                else
+                {
+                    System.Diagnostics.Debug.WriteLine($"ImportLoadSlip SAVE: before is null for ASLMID={ASLMID}");
+                }
             }
-
 
             //-------------Shipping Bill Details
             string[] F_ASLDID = F_Form.GetValues("ASLDID");
@@ -371,13 +426,20 @@ namespace scfs_erp.Controllers.Import
             {
                 ASLDID = Convert.ToInt32(F_ASLDID[count]);
                 booltype = F_booltype[count].ToString();
+                
+                AuthorizationSlipDetail beforeDetail = null;
                 if (ASLDID != 0)
                 {
-
+                    // Get before state for edit logging BEFORE loading with Find()
+                    beforeDetail = context.authorizationslipdetail.AsNoTracking().FirstOrDefault(x => x.ASLDID == ASLDID);
                     authorizatioslipdetail = context.authorizationslipdetail.Find(ASLDID);
-
-
                 }
+                else
+                {
+                    // Initialize new detail entity
+                    authorizatioslipdetail = new AuthorizationSlipDetail();
+                }
+                
                 if (booltype == "true")
                 {
                     authorizatioslipdetail.ASLMID = authorizatioslipmaster.ASLMID;
@@ -399,11 +461,41 @@ namespace scfs_erp.Controllers.Import
                         context.authorizationslipdetail.Add(authorizatioslipdetail);
                         context.SaveChanges();
                         ASLDID = authorizatioslipdetail.ASLDID;
+                        
+                        // Log new detail record (use the same version calculated earlier)
+                        try
+                        {
+                            System.Diagnostics.Debug.WriteLine($"ImportLoadSlip: Logging new detail record ASLDID={ASLDID}, DRVNAME={authorizatioslipdetail.DRVNAME}, VHLNO={authorizatioslipdetail.VHLNO}");
+                            LogLoadSlipDetailEdits(null, authorizatioslipdetail, authorizatioslipmaster.ASLMDNO, userId, nextVersion);
+                        }
+                        catch (Exception ex)
+                        {
+                            System.Diagnostics.Debug.WriteLine($"ImportLoadSlip detail logging failed for new record: {ex.Message}");
+                        }
                     }
                     else
                     {
                         context.Entry(authorizatioslipdetail).State = System.Data.Entity.EntityState.Modified;
                         context.SaveChanges();
+                        
+                        // Log detail changes (use the same version calculated earlier)
+                        if (beforeDetail != null)
+                        {
+                            try
+                            {
+                                System.Diagnostics.Debug.WriteLine($"ImportLoadSlip: Logging detail changes ASLDID={ASLDID}, before DRVNAME={beforeDetail.DRVNAME}, after DRVNAME={authorizatioslipdetail.DRVNAME}, before VHLNO={beforeDetail.VHLNO}, after VHLNO={authorizatioslipdetail.VHLNO}");
+                                LogLoadSlipDetailEdits(beforeDetail, authorizatioslipdetail, authorizatioslipmaster.ASLMDNO, userId, nextVersion);
+                            }
+                            catch (Exception ex)
+                            {
+                                System.Diagnostics.Debug.WriteLine($"ImportLoadSlip detail logging failed: {ex.Message}");
+                                System.Diagnostics.Debug.WriteLine($"Stack trace: {ex.StackTrace}");
+                            }
+                        }
+                        else
+                        {
+                            System.Diagnostics.Debug.WriteLine($"ImportLoadSlip: beforeDetail is null for ASLDID={ASLDID}");
+                        }
                     }
 
                     DELIDS = DELIDS + "," + ASLDID.ToString();
@@ -624,6 +716,694 @@ namespace scfs_erp.Controllers.Import
                         Response.Write("Sorry !!!An Error Occurred");
                     }
                 }
+            }
+        }
+        #endregion
+
+        #region Edit Log Pages
+        public ActionResult EditLogLoadSlip(int? aslmid, DateTime? from = null, DateTime? to = null, string user = null, string fieldName = null, string version = null)
+        {
+            if (Convert.ToInt32(Session["compyid"]) == 0) { return RedirectToAction("Login", "Account"); }
+
+            var list = new List<scfs_erp.Models.GateInDetailEditLogRow>();
+            var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+            if (cs != null && !string.IsNullOrWhiteSpace(cs.ConnectionString))
+            {
+                // Get actual ASLMDNO string from database to handle leading zeros
+                string aslmdnoString = null;
+                if (aslmid.HasValue)
+                {
+                    try
+                    {
+                        var loadSlipRecord = context.authorizatioslipmaster.AsNoTracking().FirstOrDefault(x => x.ASLMID == aslmid.Value);
+                        if (loadSlipRecord != null && !string.IsNullOrEmpty(loadSlipRecord.ASLMDNO))
+                        {
+                            aslmdnoString = loadSlipRecord.ASLMDNO;
+                        }
+                        else
+                        {
+                            aslmdnoString = aslmid.Value.ToString();
+                        }
+                    }
+                    catch { aslmdnoString = aslmid.Value.ToString(); }
+                }
+
+                using (var sql = new SqlConnection(cs.ConnectionString))
+                using (var cmd = new SqlCommand(@"SELECT TOP 2000 [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
+                                                FROM [dbo].[GateInDetailEditLog]
+                                                WHERE [Modules] = 'ImportLoadSlip'
+                                                  AND (@ASLMDNO_STR IS NULL OR CAST([GIDNO] AS NVARCHAR(50)) = @ASLMDNO_STR OR CAST([GIDNO] AS NVARCHAR(50)) = CAST(@ASLMID AS NVARCHAR(50)))
+                                                  AND (@FROM IS NULL OR [ChangedOn] >= @FROM)
+                                                  AND (@TO   IS NULL OR [ChangedOn] <  DATEADD(day, 1, @TO))
+                                                  AND (@USER IS NULL OR [ChangedBy] LIKE @USERPAT)
+                                                  AND (@FIELD IS NULL OR [FieldName] LIKE @FIELDPAT)
+                                                  AND (@VERSION IS NULL OR [Version] LIKE @VERPAT)
+                                                  AND NOT (RTRIM(LTRIM([Version])) IN ('0','V0') OR LEFT(RTRIM(LTRIM([Version])),3) IN ('v0-','V0-'))
+                                                ORDER BY [ChangedOn] DESC, [GIDNO] DESC", sql))
+                {
+                    cmd.Parameters.Add("@ASLMID", System.Data.SqlDbType.Int);
+                    cmd.Parameters.Add("@ASLMDNO_STR", System.Data.SqlDbType.NVarChar, 50);
+                    cmd.Parameters["@ASLMID"].Value = aslmid.HasValue ? (object)aslmid.Value : DBNull.Value;
+                    cmd.Parameters["@ASLMDNO_STR"].Value = !string.IsNullOrEmpty(aslmdnoString) ? (object)aslmdnoString : DBNull.Value;
+                    cmd.Parameters.AddWithValue("@FROM", (object)from ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@TO", (object)to ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@USER", string.IsNullOrWhiteSpace(user) ? (object)DBNull.Value : user);
+                    cmd.Parameters.AddWithValue("@USERPAT", string.IsNullOrWhiteSpace(user) ? (object)DBNull.Value : (object)("%" + user + "%"));
+                    cmd.Parameters.AddWithValue("@FIELD", string.IsNullOrWhiteSpace(fieldName) ? (object)DBNull.Value : fieldName);
+                    cmd.Parameters.AddWithValue("@FIELDPAT", string.IsNullOrWhiteSpace(fieldName) ? (object)DBNull.Value : (object)("%" + fieldName + "%"));
+                    cmd.Parameters.AddWithValue("@VERSION", string.IsNullOrWhiteSpace(version) ? (object)DBNull.Value : version);
+                    cmd.Parameters.AddWithValue("@VERPAT", string.IsNullOrWhiteSpace(version) ? (object)DBNull.Value : (object)("%" + version + "%"));
+                    sql.Open();
+                    using (var r = cmd.ExecuteReader())
+                    {
+                        while (r.Read())
+                        {
+                            list.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                            {
+                                GIDNO = Convert.ToString(r["GIDNO"]),
+                                FieldName = Convert.ToString(r["FieldName"]),
+                                OldValue = r["OldValue"] == DBNull.Value ? null : Convert.ToString(r["OldValue"]),
+                                NewValue = r["NewValue"] == DBNull.Value ? null : Convert.ToString(r["NewValue"]),
+                                ChangedBy = Convert.ToString(r["ChangedBy"]),
+                                ChangedOn = r["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r["ChangedOn"]) : DateTime.MinValue,
+                                Version = r["Version"] == DBNull.Value ? null : Convert.ToString(r["Version"]),
+                                Modules = r["Modules"] == DBNull.Value ? null : Convert.ToString(r["Modules"])
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Map technical field names to friendly form labels and raw codes to display values
+            try
+            {
+                var dictCategory = context.categorymasters.Where(c => c.CATETID == 6 && c.DISPSTATUS == 0)
+                    .GroupBy(x => x.CATEID)
+                    .ToDictionary(g => g.Key, g => g.First().CATENAME);
+
+                string Map(string field, string raw)
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) return raw;
+                    int ival;
+                    var fieldNameLocal = field;
+                    if (field != null && field.StartsWith("Detail.", StringComparison.OrdinalIgnoreCase))
+                    {
+                        fieldNameLocal = field.Substring(7);
+                    }
+                    switch (fieldNameLocal?.ToUpperInvariant())
+                    {
+                        case "LCATEID":
+                            return int.TryParse(raw, out ival) && dictCategory.ContainsKey(ival) ? dictCategory[ival] : raw;
+                        case "ASLDTYPE":
+                            if (raw == "3") return "LOAD";
+                            return raw;
+                        case "ASLLTYPE":
+                            if (raw == "2") return "LOAD";
+                            return raw;
+                        case "ASLOTYPE":
+                            if (raw == "1") return "LOAD";
+                            return raw;
+                        case "DISPSTATUS":
+                            return raw == "1" ? "CANCELLED" : raw == "0" ? "INBOOKS" : raw;
+                        default:
+                            return raw;
+                    }
+                }
+
+                string Friendly(string field)
+                {
+                    if (string.IsNullOrWhiteSpace(field)) return field;
+                    var f = field.Trim();
+                    if (f.StartsWith("Detail.", StringComparison.OrdinalIgnoreCase))
+                    {
+                        f = f.Substring(7);
+                    }
+                    switch (f.ToUpperInvariant())
+                    {
+                        case "ASLMDATE": return "Date";
+                        case "ASLMTIME": return "Time";
+                        case "ASLMNO": return "Slip No";
+                        case "ASLMDNO": return "Slip Detail No";
+                        case "ASLMTYPE": return "Type";
+                        case "DISPSTATUS": return "Status";
+                        case "LCATEID": return "Labour";
+                        case "ASLDTYPE": return "Load Type";
+                        case "ASLLTYPE": return "Labour Type";
+                        case "OSDID": return "Open Sheet Detail ID";
+                        case "GIDID": return "Gate In Detail ID";
+                        case "VHLNO": return "Vehicle No";
+                        case "DRVNAME": return "Driver Name";
+                        case "ASLFDESC": return "Description";
+                        case "ASLTDESC": return "Type Description";
+                        case "ASLDODATE": return "DO Date";
+                        case "CSEALNO": return "CHA Seal No";
+                        case "ASEALNO": return "Agency Seal No";
+                        case "SLTID": return "Slot ID";
+                        default: return field.StartsWith("Detail.", StringComparison.OrdinalIgnoreCase) ? "Detail." + f : field;
+                    }
+                }
+
+                list = list.Where(row => {
+                    if (row.FieldName == null) return true;
+                    var fieldNameLocal = row.FieldName.Trim();
+                    if (fieldNameLocal.Equals("ASLOTYPE", StringComparison.OrdinalIgnoreCase) || 
+                        fieldNameLocal.Equals("Detail.ASLOTYPE", StringComparison.OrdinalIgnoreCase) ||
+                        fieldNameLocal.Equals("Operation Type", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                    return true;
+                }).ToList();
+
+                foreach (var row in list)
+                {
+                    row.OldValue = Map(row.FieldName, row.OldValue);
+                    row.NewValue = Map(row.FieldName, row.NewValue);
+                    row.FieldName = Friendly(row.FieldName);
+                }
+            }
+            catch { /* Best-effort mapping; do not fail page if lookups have issues */ }
+
+            ViewBag.Module = "ImportLoadSlip";
+            return View("~/Views/ImportGateIn/EditLogGateIn.cshtml", list);
+        }
+
+        public ActionResult EditLogLoadSlipCompare(int? aslmid, string versionA, string versionB)
+        {
+            if (Convert.ToInt32(Session["compyid"]) == 0) { return RedirectToAction("Login", "Account"); }
+
+            if (aslmid == null || string.IsNullOrWhiteSpace(versionA) || string.IsNullOrWhiteSpace(versionB))
+            {
+                TempData["Err"] = "Please provide ASLMID, Version A and Version B to compare.";
+                return RedirectToAction("EditLogLoadSlip", new { aslmid = aslmid });
+            }
+
+            string aslmdnoString = aslmid.Value.ToString();
+            var loadSlipRecord = context.authorizatioslipmaster.AsNoTracking().FirstOrDefault(x => x.ASLMID == aslmid.Value);
+            if (loadSlipRecord != null && !string.IsNullOrEmpty(loadSlipRecord.ASLMDNO))
+            {
+                aslmdnoString = loadSlipRecord.ASLMDNO;
+            }
+
+            versionA = (versionA ?? string.Empty).Trim();
+            versionB = (versionB ?? string.Empty).Trim();
+            
+            if (aslmid.HasValue)
+            {
+                var baseLabel = "v0-" + aslmdnoString;
+                if (string.Equals(versionA, "0", StringComparison.OrdinalIgnoreCase) || 
+                    string.Equals(versionA, "V0", StringComparison.OrdinalIgnoreCase) || 
+                    string.Equals(versionA, "v0", StringComparison.OrdinalIgnoreCase))
+                    versionA = baseLabel;
+                if (string.Equals(versionB, "0", StringComparison.OrdinalIgnoreCase) || 
+                    string.Equals(versionB, "V0", StringComparison.OrdinalIgnoreCase) || 
+                    string.Equals(versionB, "v0", StringComparison.OrdinalIgnoreCase))
+                    versionB = baseLabel;
+            }
+
+            var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+            var rowsA = new List<scfs_erp.Models.GateInDetailEditLogRow>();
+            var rowsB = new List<scfs_erp.Models.GateInDetailEditLogRow>();
+            
+            if (cs != null && !string.IsNullOrWhiteSpace(cs.ConnectionString))
+            {
+                using (var sql = new SqlConnection(cs.ConnectionString))
+                using (var cmd = new SqlCommand(@"SELECT [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
+                                                FROM [dbo].[GateInDetailEditLog]
+                                                WHERE [Modules] = 'ImportLoadSlip'
+                                                  AND (CAST([GIDNO] AS NVARCHAR(50)) = @ASLMDNO_STR OR CAST([GIDNO] AS NVARCHAR(50)) = CAST(@ASLMID AS NVARCHAR(50)))
+                                                  AND RTRIM(LTRIM([Version])) = @V", sql))
+                {
+                    cmd.Parameters.Add("@ASLMID", System.Data.SqlDbType.Int);
+                    cmd.Parameters.Add("@ASLMDNO_STR", System.Data.SqlDbType.NVarChar, 50);
+                    cmd.Parameters.Add("@V", System.Data.SqlDbType.NVarChar, 100);
+
+                    sql.Open();
+                    cmd.Parameters["@ASLMID"].Value = aslmid.Value;
+                    cmd.Parameters["@ASLMDNO_STR"].Value = aslmdnoString;
+                    cmd.Parameters["@V"].Value = versionA.Trim();
+                    using (var r = cmd.ExecuteReader())
+                    {
+                        while (r.Read())
+                        {
+                            rowsA.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                            {
+                                GIDNO = Convert.ToString(r["GIDNO"]),
+                                FieldName = Convert.ToString(r["FieldName"]),
+                                OldValue = r["OldValue"] == DBNull.Value ? null : Convert.ToString(r["OldValue"]),
+                                NewValue = r["NewValue"] == DBNull.Value ? null : Convert.ToString(r["NewValue"]),
+                                ChangedBy = Convert.ToString(r["ChangedBy"]),
+                                ChangedOn = r["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r["ChangedOn"]) : DateTime.MinValue,
+                                Version = versionA,
+                                Modules = r["Modules"] == DBNull.Value ? null : Convert.ToString(r["Modules"])
+                            });
+                        }
+                    }
+
+                    cmd.Parameters["@V"].Value = versionB.Trim();
+                    using (var r2 = cmd.ExecuteReader())
+                    {
+                        while (r2.Read())
+                        {
+                            rowsB.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                            {
+                                GIDNO = Convert.ToString(r2["GIDNO"]),
+                                FieldName = Convert.ToString(r2["FieldName"]),
+                                OldValue = r2["OldValue"] == DBNull.Value ? null : Convert.ToString(r2["OldValue"]),
+                                NewValue = r2["NewValue"] == DBNull.Value ? null : Convert.ToString(r2["NewValue"]),
+                                ChangedBy = Convert.ToString(r2["ChangedBy"]),
+                                ChangedOn = r2["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r2["ChangedOn"]) : DateTime.MinValue,
+                                Version = versionB,
+                                Modules = r2["Modules"] == DBNull.Value ? null : Convert.ToString(r2["Modules"])
+                            });
+                        }
+                    }
+                }
+            }
+
+            ViewBag.Module = "ImportLoadSlip";
+            ViewBag.ASLMID = aslmid.Value;
+            ViewBag.VersionA = versionA;
+            ViewBag.VersionB = versionB;
+            ViewBag.RowsA = rowsA;
+            ViewBag.RowsB = rowsB;
+
+            return View("~/Views/ImportGateIn/EditLogGateInCompare.cshtml");
+        }
+
+        // ========================= Edit Logging Helper Methods =========================
+        private int CalculateNextVersion(string aslmdno)
+        {
+            var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+            if (cs == null || string.IsNullOrWhiteSpace(cs.ConnectionString)) return 1;
+            if (string.IsNullOrWhiteSpace(aslmdno)) return 1;
+
+            try
+            {
+                using (var sql = new SqlConnection(cs.ConnectionString))
+                using (var cmd = new SqlCommand(@"
+                    SELECT ISNULL(
+                        MAX(TRY_CAST(
+                            SUBSTRING([Version], 2, 
+                                CASE WHEN CHARINDEX('-', [Version]) > 0 
+                                     THEN CHARINDEX('-', [Version]) - 2 
+                                     ELSE LEN([Version]) - 1
+                                END
+                            ) AS INT)
+                        ), 0) + 1
+                    FROM [dbo].[GateInDetailEditLog]
+                    WHERE [GIDNO] = @ASLMDNO AND [Modules] = 'ImportLoadSlip'", sql))
+                {
+                    cmd.Parameters.AddWithValue("@ASLMDNO", aslmdno);
+                    sql.Open();
+                    var obj = cmd.ExecuteScalar();
+                    if (obj != null && obj != DBNull.Value)
+                        return Convert.ToInt32(obj);
+                }
+            }
+            catch { }
+            return 1;
+        }
+
+        private void LogLoadSlipEdits(AuthorizationSlipMaster before, AuthorizationSlipMaster after, string userId, int nextVersion)
+        {
+            if (before == null || after == null)
+            {
+                System.Diagnostics.Debug.WriteLine($"LogLoadSlipEdits: before={before != null}, after={after != null}");
+                return;
+            }
+            var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+            if (cs == null || string.IsNullOrWhiteSpace(cs.ConnectionString))
+            {
+                System.Diagnostics.Debug.WriteLine("LogLoadSlipEdits: No SCFSERP_EditLog connection string found");
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(after.ASLMDNO))
+            {
+                System.Diagnostics.Debug.WriteLine($"LogLoadSlipEdits: ASLMDNO is null or empty for ASLMID={after.ASLMID}");
+                return;
+            }
+            
+            System.Diagnostics.Debug.WriteLine($"LogLoadSlipEdits: Starting for ASLMID={after.ASLMID}, ASLMDNO={after.ASLMDNO}, Version={nextVersion}");
+
+            var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "ASLMID", "PRCSDATE", "LMUSRID", "CUSRID", "COMPYID", "SDPTID", "ASLMNO"
+            };
+
+            var props = typeof(AuthorizationSlipMaster).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            foreach (var p in props)
+            {
+                if (!p.CanRead) continue;
+                if (p.PropertyType.IsClass && p.PropertyType != typeof(string) && !p.PropertyType.IsValueType) continue;
+                if (exclude.Contains(p.Name)) continue;
+
+                var ov = p.GetValue(before, null);
+                var nv = p.GetValue(after, null);
+
+                if (BothNull(ov, nv)) continue;
+
+                var type = Nullable.GetUnderlyingType(p.PropertyType) ?? p.PropertyType;
+                bool changed = false;
+
+                if (type == typeof(decimal) || type == typeof(decimal?))
+                {
+                    var d1 = ToNullableDecimal(ov) ?? 0m;
+                    var d2 = ToNullableDecimal(nv) ?? 0m;
+                    if (d1 == 0m && d2 == 0m) continue;
+                    changed = d1 != d2;
+                }
+                else if (type == typeof(int) || type == typeof(int?) || type == typeof(long) || type == typeof(long?) || type == typeof(short) || type == typeof(short?))
+                {
+                    var i1 = ov == null ? (long?)null : Convert.ToInt64(ov);
+                    var i2 = nv == null ? (long?)null : Convert.ToInt64(nv);
+                    if (!i1.HasValue && !i2.HasValue) continue;
+                    var val1 = i1 ?? 0;
+                    var val2 = i2 ?? 0;
+                    changed = val1 != val2;
+                    if (val1 == 0 && val2 == 0) continue;
+                }
+                else if (type == typeof(DateTime) || type == typeof(DateTime?))
+                {
+                    var t1 = (ov as DateTime?) ?? default(DateTime);
+                    var t2 = (nv as DateTime?) ?? default(DateTime);
+                    if (t1 == default(DateTime) && t2 == default(DateTime)) continue;
+                    if (p.Name.Contains("DATE") && !p.Name.Contains("TIME"))
+                    {
+                        changed = t1.Date != t2.Date;
+                    }
+                    else
+                    {
+                        changed = t1 != t2;
+                    }
+                }
+                else if (type == typeof(string))
+                {
+                    var s1 = (Convert.ToString(ov) ?? string.Empty).Trim();
+                    var s2 = (Convert.ToString(nv) ?? string.Empty).Trim();
+                    bool def1 = string.IsNullOrEmpty(s1) || s1 == "-" || s1 == "0";
+                    bool def2 = string.IsNullOrEmpty(s2) || s2 == "-" || s2 == "0";
+                    if (def1 && def2) continue;
+                    changed = !string.Equals(s1, s2, StringComparison.Ordinal);
+                }
+                else
+                {
+                    var s1 = FormatVal(ov);
+                    var s2 = FormatVal(nv);
+                    changed = !string.Equals(s1, s2, StringComparison.Ordinal);
+                }
+
+                if (!changed) continue;
+
+                var os = FormatValForLogging(p.Name, ov);
+                var ns = FormatValForLogging(p.Name, nv);
+
+                var versionLabel = $"V{nextVersion}-{after.ASLMDNO}";
+                System.Diagnostics.Debug.WriteLine($"LogLoadSlipEdits: Logging change - Field={p.Name}, Old={os}, New={ns}, Version={versionLabel}");
+                InsertEditLogRow(cs.ConnectionString, after.ASLMDNO, p.Name, os, ns, userId, versionLabel, "ImportLoadSlip");
+            }
+            
+            System.Diagnostics.Debug.WriteLine($"LogLoadSlipEdits: Completed for ASLMDNO={after.ASLMDNO}, Version={nextVersion}");
+        }
+
+        private void LogLoadSlipDetailEdits(AuthorizationSlipDetail before, AuthorizationSlipDetail after, string aslmdno, string userId, int nextVersion)
+        {
+            if (after == null) return;
+            var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+            if (cs == null || string.IsNullOrWhiteSpace(cs.ConnectionString)) return;
+
+            // Exclude only truly system/internal fields
+            var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "ASLDID",  // Primary key
+                "ASLMID",  // Foreign key to master (we use ASLMDNO in log)
+                "PRCSDATE", // System timestamp
+                "STFDID",   // System field (always 0)
+                "ASLOTYPE"  // Operation Type - removed from display
+            };
+
+            var props = typeof(AuthorizationSlipDetail).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            foreach (var p in props)
+            {
+                if (!p.CanRead) continue;
+                if (p.PropertyType.IsClass && p.PropertyType != typeof(string) && !p.PropertyType.IsValueType) continue;
+                if (exclude.Contains(p.Name)) continue;
+
+                var ov = before != null ? p.GetValue(before, null) : null;
+                var nv = p.GetValue(after, null);
+
+                if (BothNull(ov, nv)) continue;
+
+                var type = Nullable.GetUnderlyingType(p.PropertyType) ?? p.PropertyType;
+                bool changed;
+
+                if (type == typeof(decimal) || type == typeof(decimal?))
+                {
+                    var d1 = ToNullableDecimal(ov) ?? 0m;
+                    var d2 = ToNullableDecimal(nv) ?? 0m;
+                    changed = d1 != d2;
+                }
+                else if (type == typeof(double) || type == typeof(float))
+                {
+                    var d1 = Convert.ToDouble(ov ?? 0.0);
+                    var d2 = Convert.ToDouble(nv ?? 0.0);
+                    changed = Math.Abs(d1 - d2) > 1e-9;
+                }
+                else if (type == typeof(int) || type == typeof(int?) || type == typeof(long) || type == typeof(long?) || type == typeof(short) || type == typeof(short?))
+                {
+                    var i1 = ov == null ? (long?)null : Convert.ToInt64(ov);
+                    var i2 = nv == null ? (long?)null : Convert.ToInt64(nv);
+                    if (!i1.HasValue && !i2.HasValue) continue;
+                    var val1 = i1 ?? 0;
+                    var val2 = i2 ?? 0;
+                    changed = val1 != val2;
+                }
+                else if (type == typeof(DateTime) || type == typeof(DateTime?))
+                {
+                    var t1 = (ov as DateTime?) ?? default(DateTime);
+                    var t2 = (nv as DateTime?) ?? default(DateTime);
+                    if (t1 == default(DateTime) && t2 == default(DateTime)) continue;
+                    if (p.Name.Contains("DATE") && !p.Name.Contains("TIME"))
+                    {
+                        changed = t1.Date != t2.Date;
+                    }
+                    else
+                    {
+                        t1 = new DateTime(t1.Year, t1.Month, t1.Day, t1.Hour, t1.Minute, t1.Second);
+                        t2 = new DateTime(t2.Year, t2.Month, t2.Day, t2.Hour, t2.Minute, t2.Second);
+                        changed = t1 != t2;
+                    }
+                }
+                else if (type == typeof(string))
+                {
+                    var s1 = (Convert.ToString(ov) ?? string.Empty).Trim();
+                    var s2 = (Convert.ToString(nv) ?? string.Empty).Trim();
+                    if (string.IsNullOrEmpty(s1) && string.IsNullOrEmpty(s2)) continue;
+                    changed = !string.Equals(s1, s2, StringComparison.Ordinal);
+                }
+                else
+                {
+                    var s1 = FormatVal(ov);
+                    var s2 = FormatVal(nv);
+                    changed = !string.Equals(s1, s2, StringComparison.Ordinal);
+                }
+
+                if (!changed) continue;
+
+                // Prefix field name with "Detail." to distinguish from master fields
+                var fieldName = "Detail." + p.Name;
+                var os = FormatValForLoggingDetail(p.Name, ov);
+                var ns = FormatValForLoggingDetail(p.Name, nv);
+
+                var versionLabel = $"V{nextVersion}-{aslmdno}";
+                System.Diagnostics.Debug.WriteLine($"LogLoadSlipDetailEdits: Logging change - Field={fieldName}, Old={os}, New={ns}, Version={versionLabel}");
+                InsertEditLogRow(cs.ConnectionString, aslmdno, fieldName, os, ns, userId, versionLabel, "ImportLoadSlip");
+            }
+            
+            System.Diagnostics.Debug.WriteLine($"LogLoadSlipDetailEdits: Completed for ASLMDNO={aslmdno}, Version={nextVersion}");
+        }
+
+        private string FormatValForLoggingDetail(string fieldName, object value)
+        {
+            var formattedValue = FormatVal(value);
+            if (string.IsNullOrEmpty(formattedValue)) return formattedValue;
+
+            try
+            {
+                int lookupId;
+                if (fieldName.Equals("LCATEID", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (int.TryParse(formattedValue, out lookupId) && lookupId > 0)
+                    {
+                        var category = context.categorymasters.FirstOrDefault(c => c.CATETID == 6 && c.CATEID == lookupId && c.DISPSTATUS == 0);
+                        if (category != null && !string.IsNullOrEmpty(category.CATENAME))
+                            return category.CATENAME;
+                    }
+                }
+                else if (fieldName.Equals("ASLDTYPE", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (formattedValue == "3") return "LOAD";
+                }
+                else if (fieldName.Equals("ASLLTYPE", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (formattedValue == "2") return "LOAD";
+                }
+                else if (fieldName.Equals("ASLOTYPE", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (formattedValue == "1") return "LOAD";
+                }
+                else if (fieldName.Equals("DISPSTATUS", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (formattedValue == "1") return "CANCELLED";
+                    if (formattedValue == "0") return "INBOOKS";
+                }
+            }
+            catch { }
+
+            return formattedValue;
+        }
+
+        private void EnsureBaselineVersionZero(AuthorizationSlipMaster snapshot, string userId)
+        {
+            try
+            {
+                var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+                if (cs == null || string.IsNullOrWhiteSpace(cs.ConnectionString)) return;
+                if (string.IsNullOrWhiteSpace(snapshot.ASLMDNO)) return;
+
+                using (var sql = new SqlConnection(cs.ConnectionString))
+                using (var cmd = new SqlCommand("SELECT COUNT(1) FROM [dbo].[GateInDetailEditLog] WHERE [GIDNO]=@ASLMDNO AND [Modules]='ImportLoadSlip' AND (RTRIM(LTRIM([Version]))=@VLower OR RTRIM(LTRIM([Version]))=@VUpper OR RTRIM(LTRIM([Version]))='0' OR RTRIM(LTRIM([Version]))='V0')", sql))
+                {
+                    cmd.Parameters.AddWithValue("@ASLMDNO", snapshot.ASLMDNO);
+                    var baselineVerLower = "v0-" + snapshot.ASLMDNO;
+                    var baselineVerUpper = "V0-" + snapshot.ASLMDNO;
+                    cmd.Parameters.AddWithValue("@VLower", baselineVerLower);
+                    cmd.Parameters.AddWithValue("@VUpper", baselineVerUpper);
+                    sql.Open();
+                    var exists = Convert.ToInt32(cmd.ExecuteScalar()) > 0;
+                    if (exists) return;
+                }
+
+                InsertBaselineSnapshot(snapshot, userId);
+            }
+            catch { }
+        }
+
+        private void InsertBaselineSnapshot(AuthorizationSlipMaster snapshot, string userId)
+        {
+            var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+            if (cs == null || string.IsNullOrWhiteSpace(cs.ConnectionString)) return;
+            if (string.IsNullOrWhiteSpace(snapshot.ASLMDNO)) return;
+            var baselineVer = "v0-" + snapshot.ASLMDNO;
+
+            var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "ASLMID", "PRCSDATE", "LMUSRID", "CUSRID", "COMPYID", "SDPTID", "ASLMNO"
+            };
+
+            var props = typeof(AuthorizationSlipMaster).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            foreach (var p in props)
+            {
+                if (!p.CanRead) continue;
+                if (p.PropertyType.IsClass && p.PropertyType != typeof(string) && !p.PropertyType.IsValueType) continue;
+                if (exclude.Contains(p.Name)) continue;
+
+                var valObj = p.GetValue(snapshot, null);
+                var type = Nullable.GetUnderlyingType(p.PropertyType) ?? p.PropertyType;
+
+                if (type == typeof(string))
+                {
+                    var s = (Convert.ToString(valObj) ?? string.Empty).Trim();
+                    bool isDefault = string.IsNullOrEmpty(s) || s == "-" || s == "0";
+                    if (isDefault) continue;
+                }
+                else if (type == typeof(int) || type == typeof(long) || type == typeof(short))
+                {
+                    var i = Convert.ToInt64(valObj ?? 0);
+                    if (i == 0) continue;
+                }
+                else if (type == typeof(decimal))
+                {
+                    var d = ToNullableDecimal(valObj) ?? 0m;
+                    if (d == 0m) continue;
+                }
+
+                var newVal = FormatValForLogging(p.Name, valObj);
+                InsertEditLogRow(cs.ConnectionString, snapshot.ASLMDNO, p.Name, null, newVal, userId, baselineVer, "ImportLoadSlip");
+            }
+        }
+
+        private string FormatValForLogging(string fieldName, object value)
+        {
+            var formattedValue = FormatVal(value);
+            if (string.IsNullOrEmpty(formattedValue)) return formattedValue;
+
+            try
+            {
+                int lookupId;
+                if (fieldName.Equals("LCATEID", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (int.TryParse(formattedValue, out lookupId) && lookupId > 0)
+                    {
+                        var category = context.categorymasters.FirstOrDefault(c => c.CATEID == lookupId && c.CATETID == 6 && c.DISPSTATUS == 0);
+                        if (category != null && !string.IsNullOrEmpty(category.CATENAME))
+                            return category.CATENAME;
+                    }
+                }
+                else if (fieldName.Equals("DISPSTATUS", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (formattedValue == "1") return "CANCELLED";
+                    if (formattedValue == "0") return "INBOOKS";
+                }
+            }
+            catch { }
+
+            return formattedValue;
+        }
+
+        private static string FormatVal(object v)
+        {
+            if (v == null || v == DBNull.Value) return string.Empty;
+            if (v is DateTime dt) return dt.ToString("yyyy-MM-dd HH:mm:ss");
+            return Convert.ToString(v);
+        }
+
+        private static bool BothNull(object a, object b)
+        {
+            return (a == null || a == DBNull.Value) && (b == null || b == DBNull.Value);
+        }
+
+        private static decimal? ToNullableDecimal(object v)
+        {
+            if (v == null || v == DBNull.Value) return null;
+            if (decimal.TryParse(Convert.ToString(v), out decimal d)) return d;
+            return null;
+        }
+
+        private static void InsertEditLogRow(string connectionString, string aslmdno, string fieldName, string oldValue, string newValue, string changedBy, string versionLabel, string modules)
+        {
+            try
+            {
+                using (var sql = new SqlConnection(connectionString))
+                using (var cmd = new SqlCommand(@"
+                    INSERT INTO [dbo].[GateInDetailEditLog] ([GIDNO], [FieldName], [OldValue], [NewValue], [ChangedBy], [ChangedOn], [Version], [Modules])
+                    VALUES (@GIDNO, @FieldName, @OldValue, @NewValue, @ChangedBy, GETDATE(), @Version, @Modules)", sql))
+                {
+                    cmd.Parameters.AddWithValue("@GIDNO", aslmdno);
+                    cmd.Parameters.AddWithValue("@FieldName", fieldName);
+                    cmd.Parameters.AddWithValue("@OldValue", (object)oldValue ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@NewValue", (object)newValue ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@ChangedBy", changedBy ?? string.Empty);
+                    cmd.Parameters.AddWithValue("@Version", (object)versionLabel ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@Modules", modules ?? string.Empty);
+                    sql.Open();
+                    cmd.ExecuteNonQuery();
+                    System.Diagnostics.Debug.WriteLine($"InsertEditLogRow: Successfully inserted log for GIDNO={aslmdno}, Field={fieldName}, Version={versionLabel}");
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"InsertEditLogRow: Failed to insert log - GIDNO={aslmdno}, Field={fieldName}, Error={ex.Message}");
             }
         }
         #endregion
