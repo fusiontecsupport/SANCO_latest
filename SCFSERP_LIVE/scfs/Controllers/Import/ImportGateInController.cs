@@ -1762,6 +1762,387 @@ namespace scfs_erp.Controllers.Import
             return View();
         }
 
+        public ActionResult EditLogGateInExBond(int? gidid, DateTime? from = null, DateTime? to = null, string user = null, string fieldName = null, string version = null)
+        {
+            if (Convert.ToInt32(Session["compyid"]) == 0) { return RedirectToAction("Login", "Account"); }
+
+            // For ExBond, if gidid (EBNDID) is provided, look up the corresponding EBNDDNO
+            string searchGidno = null;
+            if (gidid.HasValue)
+            {
+                try
+                {
+                    using (var bondContext = new scfs_erp.Context.BondContext())
+                    {
+                        var exBond = bondContext.exbondinfodtls.AsNoTracking().FirstOrDefault(x => x.EBNDID == gidid.Value);
+                        if (exBond != null)
+                        {
+                            searchGidno = exBond.EBNDDNO ?? gidid.Value.ToString();
+                        }
+                        else
+                        {
+                            searchGidno = gidid.Value.ToString();
+                        }
+                    }
+                }
+                catch
+                {
+                    searchGidno = gidid.Value.ToString();
+                }
+            }
+
+            var list = new List<scfs_erp.Models.GateInDetailEditLogRow>();
+            var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+            if (cs != null && !string.IsNullOrWhiteSpace(cs.ConnectionString))
+            {
+                using (var sql = new SqlConnection(cs.ConnectionString))
+                using (var cmd = new SqlCommand(@"SELECT TOP 2000 [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
+                                                FROM [dbo].[GateInDetailEditLog]
+                                                WHERE (@GIDNO IS NULL OR CAST([GIDNO] AS NVARCHAR(50)) = @GIDNO)
+                                                  AND (@FROM IS NULL OR [ChangedOn] >= @FROM)
+                                                  AND (@TO   IS NULL OR [ChangedOn] <  DATEADD(day, 1, @TO))
+                                                  AND (@USER IS NULL OR [ChangedBy] LIKE @USERPAT)
+                                                  AND (@FIELD IS NULL OR [FieldName] LIKE @FIELDPAT)
+                                                  AND (@VERSION IS NULL OR [Version] LIKE @VERPAT)
+                                                  AND [Modules] = 'ExBondGateIn'
+                                                ORDER BY [GIDNO] DESC, [Version] DESC, [ChangedOn] DESC", sql))
+                {
+                    cmd.Parameters.Add("@GIDNO", System.Data.SqlDbType.NVarChar, 50);
+                    cmd.Parameters.Add("@FROM", System.Data.SqlDbType.DateTime);
+                    cmd.Parameters.Add("@TO", System.Data.SqlDbType.DateTime);
+                    cmd.Parameters.Add("@USER", System.Data.SqlDbType.VarChar, 100);
+                    cmd.Parameters.Add("@USERPAT", System.Data.SqlDbType.VarChar, 200);
+                    cmd.Parameters.Add("@FIELD", System.Data.SqlDbType.VarChar, 100);
+                    cmd.Parameters.Add("@FIELDPAT", System.Data.SqlDbType.VarChar, 200);
+                    cmd.Parameters.Add("@VERSION", System.Data.SqlDbType.VarChar, 50);
+                    cmd.Parameters.Add("@VERPAT", System.Data.SqlDbType.VarChar, 100);
+
+                    cmd.Parameters["@GIDNO"].Value = !string.IsNullOrEmpty(searchGidno) ? (object)searchGidno : DBNull.Value;
+                    cmd.Parameters["@FROM"].Value = from.HasValue ? (object)from.Value : DBNull.Value;
+                    cmd.Parameters["@TO"].Value = to.HasValue ? (object)to.Value : DBNull.Value;
+                    cmd.Parameters["@USER"].Value = !string.IsNullOrWhiteSpace(user) ? (object)user : DBNull.Value;
+                    cmd.Parameters["@USERPAT"].Value = !string.IsNullOrWhiteSpace(user) ? (object)("%" + user + "%") : DBNull.Value;
+                    cmd.Parameters["@FIELD"].Value = !string.IsNullOrWhiteSpace(fieldName) ? (object)fieldName : DBNull.Value;
+                    cmd.Parameters["@FIELDPAT"].Value = !string.IsNullOrWhiteSpace(fieldName) ? (object)("%" + fieldName + "%") : DBNull.Value;
+                    cmd.Parameters["@VERSION"].Value = !string.IsNullOrWhiteSpace(version) ? (object)version : DBNull.Value;
+                    cmd.Parameters["@VERPAT"].Value = !string.IsNullOrWhiteSpace(version) ? (object)("%" + version + "%") : DBNull.Value;
+
+                    sql.Open();
+                    using (var r = cmd.ExecuteReader())
+                    {
+                        while (r.Read())
+                        {
+                            list.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                            {
+                                GIDNO = Convert.ToString(r["GIDNO"]),
+                                FieldName = Convert.ToString(r["FieldName"]),
+                                OldValue = r["OldValue"] == DBNull.Value ? null : Convert.ToString(r["OldValue"]),
+                                NewValue = r["NewValue"] == DBNull.Value ? null : Convert.ToString(r["NewValue"]),
+                                ChangedBy = Convert.ToString(r["ChangedBy"]),
+                                ChangedOn = r["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r["ChangedOn"]) : DateTime.MinValue,
+                                Version = r["Version"] == DBNull.Value ? null : Convert.ToString(r["Version"]),
+                                Modules = r["Modules"] == DBNull.Value ? null : Convert.ToString(r["Modules"])
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Map raw DB codes to form-friendly display values for known fields
+            try
+            {
+                using (var bondContext = new scfs_erp.Context.BondContext())
+                {
+                    var dictPrdtGrp = bondContext.bondproductgroupmasters.ToDictionary(x => x.PRDTGID, x => x.PRDTGDESC);
+                    var dictContSize = bondContext.containersizemasters.ToDictionary(x => x.CONTNRSID, x => x.CONTNRSDESC);
+                    
+                    var bondTypes = bondContext.Database.SqlQuery<pr_get_BondMaster_Status_Result>("exec pr_get_Bond_Types").ToList();
+                    var dictBondType = bondTypes.ToDictionary(x => x.dval ?? 0, x => x.dtxt ?? "");
+
+                    string Map(string field, string raw)
+                    {
+                        if (raw == null) return raw;
+                        var f = (field ?? string.Empty).Trim();
+                        var val = raw.Trim();
+                        if (string.IsNullOrEmpty(val)) return raw;
+                        int ival;
+                        switch (f.ToUpperInvariant())
+                        {
+                            case "PRDTGID":
+                                return int.TryParse(val, out ival) && dictPrdtGrp.ContainsKey(ival) ? dictPrdtGrp[ival] : raw;
+                            case "CONTNRSID":
+                                if (int.TryParse(val, out ival))
+                                {
+                                    if (ival == 0) return "Not Required";
+                                    if (dictContSize.ContainsKey(ival)) return dictContSize[ival];
+                                }
+                                return raw;
+                            case "EBNDCTYPE":
+                                if (int.TryParse(val, out ival) && dictBondType.ContainsKey(ival))
+                                {
+                                    return dictBondType[ival];
+                                }
+                                return raw;
+                            case "DISPSTATUS":
+                                return val == "1" ? "Disabled" : val == "0" ? "Enabled" : raw;
+                            default:
+                                return raw;
+                        }
+                    }
+
+                    string Friendly(string field)
+                    {
+                        if (string.IsNullOrWhiteSpace(field)) return field;
+                        var f = field.Trim();
+                        switch (f.ToUpperInvariant())
+                        {
+                            case "EBNDDNO": return "Ex Bond No";
+                            case "EBNDNO": return "No";
+                            case "EBNDDATE": return "Ex Bond Delivery Date";
+                            case "EBNDEDATE": return "Valid Till Date";
+                            case "EBNDBENO": return "BE No";
+                            case "EBNDBEDATE": return "BE Date";
+                            case "EBNDNOC": return "No.of Containers";
+                            case "EBNDNOP": return "NOP";
+                            case "EBNDSPC": return "Space";
+                            case "EBNDASSAMT": return "Assessable Value";
+                            case "EBNDDTYAMT": return "Duty Value";
+                            case "EBNDINSAMT": return "Insurance Value";
+                            case "EBNDCTYPE": return "Bond Type";
+                            case "EBNDREMKRS": return "Remarks";
+                            case "CONTNRSID": return "Container Size";
+                            case "PRDTGID": return "Product Category";
+                            case "BNDID": return "Bond No";
+                            case "CHANAME": return "CHA Name";
+                            case "IMPRTNAME":
+                            case "IMPRTID": return "Importer Name";
+                            case "DISPSTATUS": return "Status";
+                            default: return field;
+                        }
+                    }
+
+                    foreach (var row in list)
+                    {
+                        row.OldValue = Map(row.FieldName, row.OldValue);
+                        row.NewValue = Map(row.FieldName, row.NewValue);
+                        row.FieldName = Friendly(row.FieldName);
+                    }
+                }
+            }
+            catch { /* Best-effort mapping; do not fail page if lookups have issues */ }
+
+            ViewBag.Module = "ExBondGateIn";
+            return View("~/Views/ImportGateIn/EditLogGateIn.cshtml", list);
+        }
+
+        // Compare two versions for EXbond GateIn
+        public ActionResult EditLogGateInExBondCompare(int? gidid, string versionA, string versionB)
+        {
+            if (Convert.ToInt32(Session["compyid"]) == 0) { return RedirectToAction("Login", "Account"); }
+
+            // For ExBond, if gidid (EBNDID) is provided, look up the corresponding EBNDDNO
+            string searchGidno = null;
+            if (gidid.HasValue)
+            {
+                try
+                {
+                    using (var bondContext = new scfs_erp.Context.BondContext())
+                    {
+                        var exBond = bondContext.exbondinfodtls.AsNoTracking().FirstOrDefault(x => x.EBNDID == gidid.Value);
+                        if (exBond != null)
+                        {
+                            searchGidno = exBond.EBNDDNO ?? gidid.Value.ToString();
+                        }
+                        else
+                        {
+                            searchGidno = gidid.Value.ToString();
+                        }
+                    }
+                }
+                catch
+                {
+                    searchGidno = gidid.Value.ToString();
+                }
+            }
+            else
+            {
+                searchGidno = Request["gidid"] ?? Request["ebnddno"];
+            }
+
+            if (string.IsNullOrWhiteSpace(searchGidno) || string.IsNullOrWhiteSpace(versionA) || string.IsNullOrWhiteSpace(versionB))
+            {
+                TempData["Err"] = "Please provide Ex Bond Number, Version A and Version B to compare.";
+                return RedirectToAction("EditLogGateInExBond", new { gidid = gidid });
+            }
+
+            // Normalize version strings
+            versionA = (versionA ?? string.Empty).Trim();
+            versionB = (versionB ?? string.Empty).Trim();
+            
+            // Map '0' or 'v0'/'V0' to 'v0-<EBNDDNO>' for baseline comparisons
+            var baseLabel = "v0-" + searchGidno;
+            if (string.Equals(versionA, "0", StringComparison.OrdinalIgnoreCase) || 
+                string.Equals(versionA, "V0", StringComparison.OrdinalIgnoreCase) || 
+                string.Equals(versionA, "v0", StringComparison.OrdinalIgnoreCase))
+                versionA = baseLabel;
+            if (string.Equals(versionB, "0", StringComparison.OrdinalIgnoreCase) || 
+                string.Equals(versionB, "V0", StringComparison.OrdinalIgnoreCase) || 
+                string.Equals(versionB, "v0", StringComparison.OrdinalIgnoreCase))
+                versionB = baseLabel;
+
+            var rowsA = new List<scfs_erp.Models.GateInDetailEditLogRow>();
+            var rowsB = new List<scfs_erp.Models.GateInDetailEditLogRow>();
+            var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+            if (cs != null && !string.IsNullOrWhiteSpace(cs.ConnectionString))
+            {
+                using (var sql = new SqlConnection(cs.ConnectionString))
+                using (var cmd = new SqlCommand(@"SELECT [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
+                                                FROM [dbo].[GateInDetailEditLog]
+                                                WHERE [Modules] = 'ExBondGateIn'
+                                                  AND CAST([GIDNO] AS NVARCHAR(50)) = @GIDNO
+                                                  AND RTRIM(LTRIM([Version])) = @V", sql))
+                {
+                    cmd.Parameters.Add("@GIDNO", System.Data.SqlDbType.NVarChar, 50);
+                    cmd.Parameters.Add("@V", System.Data.SqlDbType.NVarChar, 100);
+
+                    sql.Open();
+                    cmd.Parameters["@GIDNO"].Value = searchGidno;
+                    cmd.Parameters["@V"].Value = versionA;
+                    using (var r = cmd.ExecuteReader())
+                    {
+                        while (r.Read())
+                        {
+                            rowsA.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                            {
+                                GIDNO = Convert.ToString(r["GIDNO"]),
+                                FieldName = Convert.ToString(r["FieldName"]),
+                                OldValue = r["OldValue"] == DBNull.Value ? null : Convert.ToString(r["OldValue"]),
+                                NewValue = r["NewValue"] == DBNull.Value ? null : Convert.ToString(r["NewValue"]),
+                                ChangedBy = Convert.ToString(r["ChangedBy"]),
+                                ChangedOn = r["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r["ChangedOn"]) : DateTime.MinValue,
+                                Version = versionA,
+                                Modules = r["Modules"] == DBNull.Value ? null : Convert.ToString(r["Modules"])
+                            });
+                        }
+                    }
+
+                    cmd.Parameters["@V"].Value = versionB;
+                    using (var r2 = cmd.ExecuteReader())
+                    {
+                        while (r2.Read())
+                        {
+                            rowsB.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                            {
+                                GIDNO = Convert.ToString(r2["GIDNO"]),
+                                FieldName = Convert.ToString(r2["FieldName"]),
+                                OldValue = r2["OldValue"] == DBNull.Value ? null : Convert.ToString(r2["OldValue"]),
+                                NewValue = r2["NewValue"] == DBNull.Value ? null : Convert.ToString(r2["NewValue"]),
+                                ChangedBy = Convert.ToString(r2["ChangedBy"]),
+                                ChangedOn = r2["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r2["ChangedOn"]) : DateTime.MinValue,
+                                Version = versionB,
+                                Modules = r2["Modules"] == DBNull.Value ? null : Convert.ToString(r2["Modules"])
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Map technical field names to friendly form labels
+            try
+            {
+                using (var bondContext = new scfs_erp.Context.BondContext())
+                {
+                    var dictPrdtGrp = bondContext.bondproductgroupmasters.ToDictionary(x => x.PRDTGID, x => x.PRDTGDESC);
+                    var dictContSize = bondContext.containersizemasters.ToDictionary(x => x.CONTNRSID, x => x.CONTNRSDESC);
+                    
+                    var bondTypes = bondContext.Database.SqlQuery<pr_get_BondMaster_Status_Result>("exec pr_get_Bond_Types").ToList();
+                    var dictBondType = bondTypes.ToDictionary(x => x.dval ?? 0, x => x.dtxt ?? "");
+
+                    string Map(string field, string raw)
+                    {
+                        if (string.IsNullOrWhiteSpace(raw)) return raw;
+                        int ival;
+                        switch (field?.ToUpperInvariant())
+                        {
+                            case "PRDTGID":
+                                return int.TryParse(raw, out ival) && dictPrdtGrp.ContainsKey(ival) ? dictPrdtGrp[ival] : raw;
+                            case "CONTNRSID":
+                                if (int.TryParse(raw, out ival))
+                                {
+                                    if (ival == 0) return "Not Required";
+                                    if (dictContSize.ContainsKey(ival)) return dictContSize[ival];
+                                }
+                                return raw;
+                            case "EBNDCTYPE":
+                                if (int.TryParse(raw, out ival) && dictBondType.ContainsKey(ival))
+                                {
+                                    return dictBondType[ival];
+                                }
+                                return raw;
+                            case "DISPSTATUS":
+                                return raw == "1" ? "Disabled" : raw == "0" ? "Enabled" : raw;
+                            default:
+                                return raw;
+                        }
+                    }
+
+                    string Friendly(string field)
+                    {
+                        if (string.IsNullOrWhiteSpace(field)) return field;
+                        var f = field.Trim();
+                        switch (f.ToUpperInvariant())
+                        {
+                            case "EBNDDNO": return "Ex Bond No";
+                            case "EBNDNO": return "No";
+                            case "EBNDDATE": return "Ex Bond Delivery Date";
+                            case "EBNDEDATE": return "Valid Till Date";
+                            case "EBNDBENO": return "BE No";
+                            case "EBNDBEDATE": return "BE Date";
+                            case "EBNDNOC": return "No.of Containers";
+                            case "EBNDNOP": return "NOP";
+                            case "EBNDSPC": return "Space";
+                            case "EBNDASSAMT": return "Assessable Value";
+                            case "EBNDDTYAMT": return "Duty Value";
+                            case "EBNDINSAMT": return "Insurance Value";
+                            case "EBNDCTYPE": return "Bond Type";
+                            case "EBNDREMKRS": return "Remarks";
+                            case "CONTNRSID": return "Container Size";
+                            case "PRDTGID": return "Product Category";
+                            case "BNDID": return "Bond No";
+                            case "CHANAME": return "CHA Name";
+                            case "IMPRTNAME":
+                            case "IMPRTID": return "Importer Name";
+                            case "DISPSTATUS": return "Status";
+                            default: return field;
+                        }
+                    }
+
+                    foreach (var row in rowsA)
+                    {
+                        row.OldValue = Map(row.FieldName, row.OldValue);
+                        row.NewValue = Map(row.FieldName, row.NewValue);
+                        row.FieldName = Friendly(row.FieldName);
+                    }
+                    foreach (var row in rowsB)
+                    {
+                        row.OldValue = Map(row.FieldName, row.OldValue);
+                        row.NewValue = Map(row.FieldName, row.NewValue);
+                        row.FieldName = Friendly(row.FieldName);
+                    }
+                }
+            }
+            catch { /* Best-effort mapping for compare page */ }
+
+            ViewBag.Module = "ExBondGateIn";
+            ViewBag.GIDNO = searchGidno;
+            ViewBag.VersionA = versionA;
+            ViewBag.VersionB = versionB;
+            ViewBag.RowsA = rowsA;
+            ViewBag.RowsB = rowsB;
+
+            return View("~/Views/ImportGateIn/EditLogGateInCompare.cshtml");
+        }
+
         // ========================= Edit Logging Helper Methods =========================
         private void LogGateInEdits(GateInDetail before, GateInDetail after, string userId)
         {

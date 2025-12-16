@@ -11,6 +11,8 @@ using System.Data.SqlClient;
 using System.Linq;
 using System.Web;
 using System.Web.Mvc;
+using System.Reflection;
+using System.Data.Entity;
 
 namespace scfs.Controllers.Bond
 {
@@ -238,12 +240,37 @@ namespace scfs.Controllers.Bond
 
                         if (tab.EBNDID.ToString() != "0")
                         {
+                            // Capture before state for edit logging
+                            Ex_BondMaster before = null;
+                            try
+                            {
+                                before = context.exbondinfodtls.AsNoTracking().FirstOrDefault(x => x.EBNDID == tab.EBNDID);
+                                if (before != null)
+                                {
+                                    EnsureBaselineVersionZero(before, Session["CUSRID"]?.ToString() ?? "");
+                                }
+                            }
+                            catch { /* ignore if baseline creation fails */ }
+
                             using (var trans = context.Database.BeginTransaction())
                             {
-
                                 context.Entry(tab).State = System.Data.Entity.EntityState.Modified;
                                 context.SaveChanges();
                                 trans.Commit();
+                            }
+
+                            // Log changes after successful save
+                            if (before != null)
+                            {
+                                try
+                                {
+                                    var after = context.exbondinfodtls.AsNoTracking().FirstOrDefault(x => x.EBNDID == tab.EBNDID);
+                                    if (after != null)
+                                    {
+                                        LogExBondEdits(before, after, Session["CUSRID"]?.ToString() ?? "");
+                                    }
+                                }
+                                catch { /* ignore logging errors */ }
                             }
                         }
 
@@ -263,6 +290,17 @@ namespace scfs.Controllers.Bond
                                 context.SaveChanges();
                                 trans.Commit();
                             }
+
+                            // Create baseline for new record
+                            try
+                            {
+                                var newRecord = context.exbondinfodtls.AsNoTracking().FirstOrDefault(x => x.EBNDID == tab.EBNDID);
+                                if (newRecord != null)
+                                {
+                                    EnsureBaselineVersionZero(newRecord, Session["CUSRID"]?.ToString() ?? "");
+                                }
+                            }
+                            catch { /* ignore baseline creation errors */ }
 
                         }
                         Response.Write("Success");
@@ -454,6 +492,506 @@ namespace scfs.Controllers.Bond
                 // Code Modified for validating the by Rajesh / Yamuna on 16-Jul-2021 <End>
             }
 
+        }
+        #endregion
+
+        #region Edit Logging Methods
+        private void LogExBondEdits(Ex_BondMaster before, Ex_BondMaster after, string userId)
+        {
+            if (before == null || after == null) return;
+            var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+            if (cs == null || string.IsNullOrWhiteSpace(cs.ConnectionString)) return;
+
+            // Exclude system or noisy fields
+            var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "EBNDID", "PRCSDATE", "LMUSRID", "CUSRID", "COMPYID", "SDPTID",
+                "IMPRTID", "CHAID", "BNDID", "CONTNRSID", "PRDTGID",
+                "EBNDEDATE" // Exclude Valid Till Date as requested
+            };
+
+            // Compute the next version ONCE per save
+            int nextVersion = 1;
+            try
+            {
+                using (var sql = new SqlConnection(cs.ConnectionString))
+                using (var cmd = new SqlCommand(@"
+                    SELECT ISNULL(
+                        MAX(TRY_CAST(
+                            SUBSTRING([Version], 2, 
+                                CASE WHEN CHARINDEX('-', [Version]) > 0 
+                                     THEN CHARINDEX('-', [Version]) - 2 
+                                     ELSE LEN([Version]) - 1
+                                END
+                            ) AS INT)
+                        ), 0) + 1
+                    FROM [dbo].[GateInDetailEditLog]
+                    WHERE [GIDNO] = @GIDNO AND [Modules] = 'ExBondGateIn'", sql))
+                {
+                    cmd.Parameters.AddWithValue("@GIDNO", after.EBNDDNO ?? after.EBNDID.ToString());
+                    sql.Open();
+                    var obj = cmd.ExecuteScalar();
+                    if (obj != null && obj != DBNull.Value)
+                        nextVersion = Convert.ToInt32(obj);
+                }
+            }
+            catch { /* ignore logging version errors */ }
+
+            var props = typeof(Ex_BondMaster).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            foreach (var p in props)
+            {
+                if (!p.CanRead) continue;
+                if (p.PropertyType.IsClass && p.PropertyType != typeof(string) && !p.PropertyType.IsValueType)
+                    continue;
+                if (exclude.Contains(p.Name)) continue;
+
+                var ov = p.GetValue(before, null);
+                var nv = p.GetValue(after, null);
+
+                if (BothNull(ov, nv)) continue;
+
+                var type = Nullable.GetUnderlyingType(p.PropertyType) ?? p.PropertyType;
+                bool changed = false;
+                bool shouldLog = true;
+
+                if (type == typeof(decimal) || type == typeof(decimal?))
+                {
+                    var d1 = ToNullableDecimal(ov) ?? 0m;
+                    var d2 = ToNullableDecimal(nv) ?? 0m;
+                    if (d1 == 0m && d2 == 0m) { shouldLog = false; continue; }
+                    changed = d1 != d2;
+                }
+                else if (type == typeof(int) || type == typeof(int?) || type == typeof(long) || type == typeof(long?) || type == typeof(short) || type == typeof(short?))
+                {
+                    var i1 = ov == null ? (long?)null : Convert.ToInt64(ov);
+                    var i2 = nv == null ? (long?)null : Convert.ToInt64(nv);
+                    if (!i1.HasValue && !i2.HasValue) continue;
+                    var val1 = i1 ?? 0;
+                    var val2 = i2 ?? 0;
+                    changed = val1 != val2;
+                    if (val1 == 0 && val2 == 0) { shouldLog = false; continue; }
+                }
+                else if (type == typeof(DateTime) || type == typeof(DateTime?))
+                {
+                    var t1 = (ov as DateTime?) ?? default(DateTime);
+                    var t2 = (nv as DateTime?) ?? default(DateTime);
+                    if (t1 == default(DateTime) && t2 == default(DateTime)) continue;
+                    if (p.Name.Contains("DATE") && !p.Name.Contains("TIME"))
+                    {
+                        changed = t1.Date != t2.Date;
+                    }
+                    else
+                    {
+                        changed = t1 != t2;
+                    }
+                }
+                else if (type == typeof(string))
+                {
+                    var s1 = (Convert.ToString(ov) ?? string.Empty).Trim();
+                    var s2 = (Convert.ToString(nv) ?? string.Empty).Trim();
+                    bool def1 = string.IsNullOrEmpty(s1) || s1 == "-" || s1 == "0";
+                    bool def2 = string.IsNullOrEmpty(s2) || s2 == "-" || s2 == "0";
+                    if (def1 && def2) { shouldLog = false; continue; }
+                    changed = !string.Equals(s1, s2, StringComparison.Ordinal);
+                }
+                else
+                {
+                    var s1 = FormatVal(ov);
+                    var s2 = FormatVal(nv);
+                    if (string.IsNullOrEmpty(s1) && string.IsNullOrEmpty(s2)) { shouldLog = false; continue; }
+                    changed = !string.Equals(s1 ?? "", s2 ?? "", StringComparison.Ordinal);
+                }
+
+                if (!shouldLog || !changed) continue;
+
+                var os = FormatValForLogging(p.Name, ov) ?? "";
+                var ns = FormatValForLogging(p.Name, nv) ?? "";
+
+                var gidno = after.EBNDDNO ?? after.EBNDID.ToString();
+                var versionLabel = $"V{nextVersion}-{gidno}";
+                InsertEditLogRow(cs.ConnectionString, gidno, p.Name, os, ns, userId, versionLabel, "ExBondGateIn");
+            }
+            
+            // Manually log fields that are excluded but need to be displayed
+            try
+            {
+                var gidno = after.EBNDDNO ?? after.EBNDID.ToString();
+                var versionLabel = $"V{nextVersion}-{gidno}";
+                
+                // Log CHA Name
+                if (after.CHAID.HasValue && after.CHAID.Value > 0)
+                {
+                    var chaName = context.categorymasters.AsNoTracking()
+                        .Where(c => c.CATEID == after.CHAID.Value && c.CATETID == 4)
+                        .Select(c => c.CATENAME)
+                        .FirstOrDefault();
+                    if (!string.IsNullOrEmpty(chaName))
+                    {
+                        var oldChaName = before != null && before.CHAID.HasValue && before.CHAID.Value > 0 ?
+                            (context.categorymasters.AsNoTracking()
+                                .Where(c => c.CATEID == before.CHAID.Value && c.CATETID == 4)
+                                .Select(c => c.CATENAME)
+                                .FirstOrDefault() ?? "") : "";
+                        if (oldChaName != chaName)
+                        {
+                            InsertEditLogRow(cs.ConnectionString, gidno, "CHANAME", oldChaName, chaName, userId, versionLabel, "ExBondGateIn");
+                        }
+                    }
+                }
+                
+                // Log Importer Name
+                if (after.IMPRTID.HasValue && after.IMPRTID.Value > 0)
+                {
+                    var importerName = context.categorymasters.AsNoTracking()
+                        .Where(c => c.CATEID == after.IMPRTID.Value && c.CATETID == 1)
+                        .Select(c => c.CATENAME)
+                        .FirstOrDefault();
+                    if (!string.IsNullOrEmpty(importerName))
+                    {
+                        var oldImporterName = before != null && before.IMPRTID.HasValue && before.IMPRTID.Value > 0 ?
+                            (context.categorymasters.AsNoTracking()
+                                .Where(c => c.CATEID == before.IMPRTID.Value && c.CATETID == 1)
+                                .Select(c => c.CATENAME)
+                                .FirstOrDefault() ?? "") : "";
+                        if (oldImporterName != importerName)
+                        {
+                            InsertEditLogRow(cs.ConnectionString, gidno, "IMPRTNAME", oldImporterName, importerName, userId, versionLabel, "ExBondGateIn");
+                        }
+                    }
+                }
+                
+                // Log Bond No (BNDID)
+                if (after.BNDID.HasValue && after.BNDID.Value > 0)
+                {
+                    var bondNo = context.bondinfodtls.AsNoTracking()
+                        .Where(b => b.BNDID == after.BNDID.Value)
+                        .Select(b => b.BNDDNO)
+                        .FirstOrDefault();
+                    if (!string.IsNullOrEmpty(bondNo))
+                    {
+                        var oldBondNo = before != null && before.BNDID.HasValue && before.BNDID.Value > 0 ?
+                            (context.bondinfodtls.AsNoTracking()
+                                .Where(b => b.BNDID == before.BNDID.Value)
+                                .Select(b => b.BNDDNO)
+                                .FirstOrDefault() ?? "") : "";
+                        if (oldBondNo != bondNo)
+                        {
+                            InsertEditLogRow(cs.ConnectionString, gidno, "BNDID", oldBondNo, bondNo, userId, versionLabel, "ExBondGateIn");
+                        }
+                    }
+                }
+                
+                // Log Container Size
+                if (after.CONTNRSID.HasValue && after.CONTNRSID.Value > 0)
+                {
+                    var containerSize = context.containersizemasters.AsNoTracking()
+                        .Where(c => c.CONTNRSID == after.CONTNRSID.Value)
+                        .Select(c => c.CONTNRSDESC)
+                        .FirstOrDefault();
+                    if (!string.IsNullOrEmpty(containerSize))
+                    {
+                        var oldContainerSize = before != null && before.CONTNRSID.HasValue && before.CONTNRSID.Value > 0 ?
+                            (context.containersizemasters.AsNoTracking()
+                                .Where(c => c.CONTNRSID == before.CONTNRSID.Value)
+                                .Select(c => c.CONTNRSDESC)
+                                .FirstOrDefault() ?? "") : "";
+                        if (oldContainerSize != containerSize)
+                        {
+                            InsertEditLogRow(cs.ConnectionString, gidno, "CONTNRSID", oldContainerSize, containerSize, userId, versionLabel, "ExBondGateIn");
+                        }
+                    }
+                }
+                
+                // Log No.of Containers (EBNDNOC)
+                if (after.EBNDNOC.HasValue)
+                {
+                    var oldNOC = before != null && before.EBNDNOC.HasValue ? before.EBNDNOC.Value.ToString("0.####") : "";
+                    var newNOC = after.EBNDNOC.Value.ToString("0.####");
+                    if (oldNOC != newNOC)
+                    {
+                        InsertEditLogRow(cs.ConnectionString, gidno, "EBNDNOC", oldNOC, newNOC, userId, versionLabel, "ExBondGateIn");
+                    }
+                }
+                
+                // Log Product Category
+                if (after.PRDTGID.HasValue && after.PRDTGID.Value > 0)
+                {
+                    var productCategory = context.bondproductgroupmasters.AsNoTracking()
+                        .Where(p => p.PRDTGID == after.PRDTGID.Value)
+                        .Select(p => p.PRDTGDESC)
+                        .FirstOrDefault();
+                    if (!string.IsNullOrEmpty(productCategory))
+                    {
+                        var oldProductCategory = before != null && before.PRDTGID.HasValue && before.PRDTGID.Value > 0 ?
+                            (context.bondproductgroupmasters.AsNoTracking()
+                                .Where(p => p.PRDTGID == before.PRDTGID.Value)
+                                .Select(p => p.PRDTGDESC)
+                                .FirstOrDefault() ?? "") : "";
+                        if (oldProductCategory != productCategory)
+                        {
+                            InsertEditLogRow(cs.ConnectionString, gidno, "PRDTGID", oldProductCategory, productCategory, userId, versionLabel, "ExBondGateIn");
+                        }
+                    }
+                }
+            }
+            catch { /* ignore lookup errors */ }
+        }
+
+        private static string FormatVal(object value)
+        {
+            if (value == null) return null;
+            if (value is DateTime dt) return dt.ToString("dd/MM/yyyy");
+            if (value is DateTime?)
+            {
+                var ndt = (DateTime?)value;
+                return ndt.HasValue ? ndt.Value.ToString("dd/MM/yyyy") : null;
+            }
+            if (value is decimal dec) return dec.ToString("0.####");
+            var ndecs = value as decimal?;
+            if (ndecs.HasValue) return ndecs.Value.ToString("0.####");
+            return Convert.ToString(value);
+        }
+
+        private string FormatValForLogging(string fieldName, object value)
+        {
+            if (value == null) return null;
+
+            if (value is DateTime dt)
+            {
+                return dt.ToString("dd/MM/yyyy");
+            }
+            if (value is DateTime?)
+            {
+                var ndt = (DateTime?)value;
+                if (!ndt.HasValue) return null;
+                return ndt.Value.ToString("dd/MM/yyyy");
+            }
+
+            var formattedValue = FormatVal(value);
+            if (string.IsNullOrEmpty(formattedValue)) return formattedValue;
+
+            try
+            {
+                if (fieldName.Equals("PRDTGID", StringComparison.OrdinalIgnoreCase))
+                {
+                    int productGroupId;
+                    if (int.TryParse(formattedValue, out productGroupId) && productGroupId > 0)
+                    {
+                        var productGroup = context.bondproductgroupmasters.FirstOrDefault(p => p.PRDTGID == productGroupId);
+                        if (productGroup != null && !string.IsNullOrEmpty(productGroup.PRDTGDESC))
+                            return productGroup.PRDTGDESC;
+                    }
+                }
+                else if (fieldName.Equals("CONTNRSID", StringComparison.OrdinalIgnoreCase))
+                {
+                    int containerSizeId;
+                    if (int.TryParse(formattedValue, out containerSizeId) && containerSizeId > 0)
+                    {
+                        var containerSize = context.containersizemasters.FirstOrDefault(c => c.CONTNRSID == containerSizeId);
+                        if (containerSize != null && !string.IsNullOrEmpty(containerSize.CONTNRSDESC))
+                            return containerSize.CONTNRSDESC;
+                    }
+                }
+                else if (fieldName.Equals("EBNDCTYPE", StringComparison.OrdinalIgnoreCase))
+                {
+                    int bondTypeId;
+                    if (int.TryParse(formattedValue, out bondTypeId) && bondTypeId > 0)
+                    {
+                        try
+                        {
+                            var bondTypes = context.Database.SqlQuery<pr_get_BondMaster_Status_Result>("exec pr_get_Bond_Types").ToList();
+                            var bondType = bondTypes.FirstOrDefault(b => b.dval == bondTypeId);
+                            if (bondType != null && !string.IsNullOrEmpty(bondType.dtxt))
+                                return bondType.dtxt;
+                        }
+                        catch { }
+                    }
+                }
+                else if (fieldName.Equals("DISPSTATUS", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (formattedValue == "1") return "Disabled";
+                    if (formattedValue == "0") return "Enabled";
+                }
+            }
+            catch { }
+
+            return formattedValue;
+        }
+
+        private static bool BothNull(object a, object b) => a == null && b == null;
+
+        private static decimal? ToNullableDecimal(object v)
+        {
+            if (v == null) return null;
+            if (v is decimal d) return d;
+            var nd = v as decimal?;
+            if (nd.HasValue) return nd.Value;
+            decimal parsed;
+            return decimal.TryParse(Convert.ToString(v), out parsed) ? parsed : (decimal?)null;
+        }
+
+        private static void InsertEditLogRow(string connectionString, string gidno, string fieldName, string oldValue, string newValue, string changedBy, string versionLabel, string modules)
+        {
+            try
+            {
+                using (var sql = new SqlConnection(connectionString))
+                {
+                    sql.Open();
+                    using (var cmd = new SqlCommand(@"INSERT INTO [dbo].[GateInDetailEditLog]
+                        ([GIDNO], [FieldName], [OldValue], [NewValue], [ChangedBy], [ChangedOn], [Version], [Modules])
+                        VALUES (@GIDNO, @FieldName, @OldValue, @NewValue, @ChangedBy, GETDATE(), @Version, @Modules)", sql))
+                    {
+                        cmd.Parameters.AddWithValue("@GIDNO", gidno);
+                        cmd.Parameters.AddWithValue("@FieldName", fieldName);
+                        cmd.Parameters.AddWithValue("@OldValue", (object)oldValue ?? DBNull.Value);
+                        cmd.Parameters.AddWithValue("@NewValue", (object)newValue ?? DBNull.Value);
+                        cmd.Parameters.AddWithValue("@ChangedBy", changedBy ?? "");
+                        cmd.Parameters.AddWithValue("@Version", (object)versionLabel ?? DBNull.Value);
+                        cmd.Parameters.AddWithValue("@Modules", modules ?? string.Empty);
+                        cmd.ExecuteNonQuery();
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private void EnsureBaselineVersionZero(Ex_BondMaster snapshot, string userId)
+        {
+            try
+            {
+                var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+                if (cs == null || string.IsNullOrWhiteSpace(cs.ConnectionString)) return;
+
+                var gidno = snapshot.EBNDDNO ?? snapshot.EBNDID.ToString();
+                if (string.IsNullOrWhiteSpace(gidno)) return;
+
+                using (var sql = new SqlConnection(cs.ConnectionString))
+                using (var cmd = new SqlCommand("SELECT COUNT(1) FROM [dbo].[GateInDetailEditLog] WHERE [GIDNO]=@GIDNO AND [Modules]='ExBondGateIn' AND (RTRIM(LTRIM([Version]))=@VLower OR RTRIM(LTRIM([Version]))=@VUpper OR RTRIM(LTRIM([Version]))='0' OR RTRIM(LTRIM([Version]))='V0')", sql))
+                {
+                    cmd.Parameters.AddWithValue("@GIDNO", gidno);
+                    var baselineVerLower = "v0-" + gidno;
+                    var baselineVerUpper = "V0-" + gidno;
+                    cmd.Parameters.AddWithValue("@VLower", baselineVerLower);
+                    cmd.Parameters.AddWithValue("@VUpper", baselineVerUpper);
+                    sql.Open();
+                    var exists = Convert.ToInt32(cmd.ExecuteScalar()) > 0;
+                    if (exists) return;
+                }
+
+                InsertBaselineSnapshot(snapshot, userId);
+            }
+            catch { }
+        }
+
+        private void InsertBaselineSnapshot(Ex_BondMaster snapshot, string userId)
+        {
+            var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+            if (cs == null || string.IsNullOrWhiteSpace(cs.ConnectionString)) return;
+
+            var gidno = snapshot.EBNDDNO ?? snapshot.EBNDID.ToString();
+            if (string.IsNullOrWhiteSpace(gidno)) return;
+            var baselineVer = "v0-" + gidno;
+
+            var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "EBNDID", "PRCSDATE", "LMUSRID", "CUSRID", "COMPYID", "SDPTID",
+                "IMPRTID", "CHAID", "BNDID", "CONTNRSID", "PRDTGID",
+                "EBNDEDATE" // Exclude Valid Till Date as requested
+            };
+
+            var props = typeof(Ex_BondMaster).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            foreach (var p in props)
+            {
+                if (!p.CanRead) continue;
+                if (p.PropertyType.IsClass && p.PropertyType != typeof(string) && !p.PropertyType.IsValueType)
+                    continue;
+                if (exclude.Contains(p.Name)) continue;
+
+                var val = p.GetValue(snapshot, null);
+                if (val == null) continue;
+
+                var formatted = FormatValForLogging(p.Name, val);
+                if (string.IsNullOrEmpty(formatted)) continue;
+
+                InsertEditLogRow(cs.ConnectionString, gidno, p.Name, null, formatted, userId, baselineVer, "ExBondGateIn");
+            }
+            
+            // Manually log fields that are excluded but need to be displayed
+            try
+            {
+                // Log CHA Name
+                if (snapshot.CHAID.HasValue && snapshot.CHAID.Value > 0)
+                {
+                    var chaName = context.categorymasters.AsNoTracking()
+                        .Where(c => c.CATEID == snapshot.CHAID.Value && c.CATETID == 4)
+                        .Select(c => c.CATENAME)
+                        .FirstOrDefault();
+                    if (!string.IsNullOrEmpty(chaName))
+                    {
+                        InsertEditLogRow(cs.ConnectionString, gidno, "CHANAME", null, chaName, userId, baselineVer, "ExBondGateIn");
+                    }
+                }
+                
+                // Log Importer Name
+                if (snapshot.IMPRTID.HasValue && snapshot.IMPRTID.Value > 0)
+                {
+                    var importerName = context.categorymasters.AsNoTracking()
+                        .Where(c => c.CATEID == snapshot.IMPRTID.Value && c.CATETID == 1)
+                        .Select(c => c.CATENAME)
+                        .FirstOrDefault();
+                    if (!string.IsNullOrEmpty(importerName))
+                    {
+                        InsertEditLogRow(cs.ConnectionString, gidno, "IMPRTNAME", null, importerName, userId, baselineVer, "ExBondGateIn");
+                    }
+                }
+                
+                // Log Bond No (BNDID)
+                if (snapshot.BNDID.HasValue && snapshot.BNDID.Value > 0)
+                {
+                    var bondNo = context.bondinfodtls.AsNoTracking()
+                        .Where(b => b.BNDID == snapshot.BNDID.Value)
+                        .Select(b => b.BNDDNO)
+                        .FirstOrDefault();
+                    if (!string.IsNullOrEmpty(bondNo))
+                    {
+                        InsertEditLogRow(cs.ConnectionString, gidno, "BNDID", null, bondNo, userId, baselineVer, "ExBondGateIn");
+                    }
+                }
+                
+                // Log Container Size
+                if (snapshot.CONTNRSID.HasValue && snapshot.CONTNRSID.Value > 0)
+                {
+                    var containerSize = context.containersizemasters.AsNoTracking()
+                        .Where(c => c.CONTNRSID == snapshot.CONTNRSID.Value)
+                        .Select(c => c.CONTNRSDESC)
+                        .FirstOrDefault();
+                    if (!string.IsNullOrEmpty(containerSize))
+                    {
+                        InsertEditLogRow(cs.ConnectionString, gidno, "CONTNRSID", null, containerSize, userId, baselineVer, "ExBondGateIn");
+                    }
+                }
+                
+                // Log No.of Containers (EBNDNOC)
+                if (snapshot.EBNDNOC.HasValue)
+                {
+                    var noc = snapshot.EBNDNOC.Value.ToString("0.####");
+                    InsertEditLogRow(cs.ConnectionString, gidno, "EBNDNOC", null, noc, userId, baselineVer, "ExBondGateIn");
+                }
+                
+                // Log Product Category
+                if (snapshot.PRDTGID.HasValue && snapshot.PRDTGID.Value > 0)
+                {
+                    var productCategory = context.bondproductgroupmasters.AsNoTracking()
+                        .Where(p => p.PRDTGID == snapshot.PRDTGID.Value)
+                        .Select(p => p.PRDTGDESC)
+                        .FirstOrDefault();
+                    if (!string.IsNullOrEmpty(productCategory))
+                    {
+                        InsertEditLogRow(cs.ConnectionString, gidno, "PRDTGID", null, productCategory, userId, baselineVer, "ExBondGateIn");
+                    }
+                }
+            }
+            catch { }
         }
         #endregion
     }
