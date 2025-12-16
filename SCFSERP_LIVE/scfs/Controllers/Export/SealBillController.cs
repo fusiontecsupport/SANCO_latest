@@ -22,6 +22,8 @@ using System.Net.Mail;
 using System.Web;
 using System.Web.Mvc;
 using static scfs_erp.Models.EInvoice;
+using System.Data.Entity;
+using System.Reflection;
 
 namespace scfs_erp.Controllers.Export
 {
@@ -508,9 +510,20 @@ namespace scfs_erp.Controllers.Export
                         //-----End
 
 
+                        // Capture before state for edit logging
+                        TransactionMaster before = null;
                         if (TRANMID != 0)
                         {
                             transactionmaster = context.transactionmaster.Find(TRANMID);
+                            try
+                            {
+                                before = context.transactionmaster.AsNoTracking().FirstOrDefault(x => x.TRANMID == TRANMID);
+                                if (before != null)
+                                {
+                                    EnsureBaselineVersionZero(before, Session["CUSRID"]?.ToString() ?? "");
+                                }
+                            }
+                            catch { /* ignore if baseline creation fails */ }
                         }
 
                         //...........transaction master.............//
@@ -888,6 +901,33 @@ namespace scfs_erp.Controllers.Export
                         }
                         context.Database.ExecuteSqlCommand("DELETE FROM transactiondetail  WHERE TRANMID=" + TRANMID + " and  TRANDID NOT IN(" + DELIDS.Substring(1) + ")");
                         trans.Commit();
+                        
+                        // Log changes after successful save
+                        if (before != null && TRANMID != 0)
+                        {
+                            try
+                            {
+                                var after = context.transactionmaster.AsNoTracking().FirstOrDefault(x => x.TRANMID == TRANMID);
+                                if (after != null)
+                                {
+                                    LogTransactionEdits(before, after, Session["CUSRID"]?.ToString() ?? "");
+                                }
+                            }
+                            catch { /* ignore logging errors */ }
+                        }
+                        else if (TRANMID == 0)
+                        {
+                            // Create baseline for new record
+                            try
+                            {
+                                var newRecord = context.transactionmaster.AsNoTracking().FirstOrDefault(x => x.TRANDNO == transactionmaster.TRANDNO);
+                                if (newRecord != null)
+                                {
+                                    EnsureBaselineVersionZero(newRecord, Session["CUSRID"]?.ToString() ?? "");
+                                }
+                            }
+                            catch { /* ignore baseline creation errors */ }
+                        }
                     }
                     catch (SqlException ex)
                     {
@@ -1563,5 +1603,554 @@ namespace scfs_erp.Controllers.Export
                 Response.Write(temp);
 
         }//-----End of Delete Row
+
+        // ========================= Edit Log Pages =========================
+        public ActionResult EditLog()
+        {
+            if (Convert.ToInt32(Session["compyid"]) == 0) { return RedirectToAction("Login", "Account"); }
+            return View();
+        }
+
+        public ActionResult EditLogSealBill(int? tranmid, DateTime? from = null, DateTime? to = null, string user = null, string fieldName = null, string version = null)
+        {
+            if (Convert.ToInt32(Session["compyid"]) == 0) { return RedirectToAction("Login", "Account"); }
+
+            var list = new List<scfs_erp.Models.GateInDetailEditLogRow>();
+            var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+            if (cs != null && !string.IsNullOrWhiteSpace(cs.ConnectionString))
+            {
+                string gidnoParam = tranmid.HasValue ? tranmid.Value.ToString() : null;
+                
+                using (var sql = new SqlConnection(cs.ConnectionString))
+                using (var cmd = new SqlCommand(@"SELECT TOP 2000 [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
+                                                FROM [dbo].[GateInDetailEditLog]
+                                                WHERE [Modules] = 'SealBill'
+                                                  AND (@GIDNO IS NULL OR [GIDNO] = @GIDNO)
+                                                  AND (@FROM IS NULL OR [ChangedOn] >= @FROM)
+                                                  AND (@TO   IS NULL OR [ChangedOn] <  DATEADD(day, 1, @TO))
+                                                  AND (@USER IS NULL OR [ChangedBy] LIKE @USERPAT)
+                                                  AND (@FIELD IS NULL OR [FieldName] LIKE @FIELDPAT)
+                                                  AND (@VERSION IS NULL OR [Version] LIKE @VERPAT)
+                                                  AND NOT (RTRIM(LTRIM([Version])) IN ('0','V0') OR LEFT(RTRIM(LTRIM([Version])),3) IN ('v0-','V0-'))
+                                                ORDER BY [ChangedOn] DESC, [GIDNO] DESC", sql))
+                {
+                    cmd.Parameters.AddWithValue("@GIDNO", string.IsNullOrEmpty(gidnoParam) ? (object)DBNull.Value : gidnoParam);
+                    cmd.Parameters.AddWithValue("@FROM", (object)from ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@TO", (object)to ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@USER", string.IsNullOrWhiteSpace(user) ? (object)DBNull.Value : user);
+                    cmd.Parameters.AddWithValue("@USERPAT", string.IsNullOrWhiteSpace(user) ? (object)DBNull.Value : (object)("%" + user + "%"));
+                    cmd.Parameters.AddWithValue("@FIELD", string.IsNullOrWhiteSpace(fieldName) ? (object)DBNull.Value : fieldName);
+                    cmd.Parameters.AddWithValue("@FIELDPAT", string.IsNullOrWhiteSpace(fieldName) ? (object)DBNull.Value : (object)("%" + fieldName + "%"));
+                    cmd.Parameters.AddWithValue("@VERSION", string.IsNullOrWhiteSpace(version) ? (object)DBNull.Value : version);
+                    cmd.Parameters.AddWithValue("@VERPAT", string.IsNullOrWhiteSpace(version) ? (object)DBNull.Value : (object)("%" + version + "%"));
+                    sql.Open();
+                    using (var r = cmd.ExecuteReader())
+                    {
+                        while (r.Read())
+                        {
+                            list.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                            {
+                                GIDNO = Convert.ToString(r["GIDNO"]),
+                                FieldName = Convert.ToString(r["FieldName"]),
+                                OldValue = r["OldValue"] == DBNull.Value ? null : Convert.ToString(r["OldValue"]),
+                                NewValue = r["NewValue"] == DBNull.Value ? null : Convert.ToString(r["NewValue"]),
+                                ChangedBy = Convert.ToString(r["ChangedBy"]),
+                                ChangedOn = r["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r["ChangedOn"]) : DateTime.MinValue,
+                                Version = r["Version"] == DBNull.Value ? null : Convert.ToString(r["Version"]),
+                                Modules = r["Modules"] == DBNull.Value ? null : Convert.ToString(r["Modules"])
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Map raw DB codes to form-friendly display values
+            try
+            {
+                var dictBank = context.bankmasters.ToDictionary(x => x.BANKMID, x => x.BANKMDESC);
+                var dictCate = context.categorymasters.ToDictionary(x => x.CATEID, x => x.CATENAME);
+                var dictTariff = context.tariffmasters.ToDictionary(x => x.TARIFFMID, x => x.TARIFFMDESC);
+                var dictMode = context.transactionmodemaster.ToDictionary(x => x.TRANMODE, x => x.TRANMODEDETL);
+
+                Func<string, string, string> Map = (field, val) =>
+                {
+                    if (string.IsNullOrWhiteSpace(val)) return val;
+                    try
+                    {
+                        int id;
+                        if (field == "BANKMID" && int.TryParse(val, out id) && dictBank.ContainsKey(id))
+                            return dictBank[id];
+                        if (field == "LCATEID" && int.TryParse(val, out id) && dictCate.ContainsKey(id))
+                            return dictCate[id];
+                        if (field == "TARIFFMID" && int.TryParse(val, out id) && dictTariff.ContainsKey(id))
+                            return dictTariff[id];
+                        if (field == "TRANMODE" && int.TryParse(val, out id) && dictMode.ContainsKey(id))
+                            return dictMode[id];
+                    }
+                    catch { }
+                    return val;
+                };
+
+                Func<string, string> Friendly = field =>
+                {
+                    var fieldNameMap = GetTransactionFieldDisplayNames();
+                    if (fieldNameMap.ContainsKey(field)) return fieldNameMap[field];
+                    return field.Replace("_", " ").Trim();
+                };
+
+                foreach (var row in list)
+                {
+                    row.OldValue = Map(row.FieldName, row.OldValue);
+                    row.NewValue = Map(row.FieldName, row.NewValue);
+                    row.FieldName = Friendly(row.FieldName);
+                }
+            }
+            catch { /* Best-effort mapping */ }
+
+            ViewBag.Module = "SealBill";
+            return View("~/Views/ImportGateIn/EditLogGateIn.cshtml", list);
+        }
+
+        // Compare two versions for a given TRANMID
+        public ActionResult EditLogSealBillCompare(int? tranmid, string versionA, string versionB)
+        {
+            if (Convert.ToInt32(Session["compyid"]) == 0) { return RedirectToAction("Login", "Account"); }
+
+            if (tranmid == null || string.IsNullOrWhiteSpace(versionA) || string.IsNullOrWhiteSpace(versionB))
+            {
+                TempData["Err"] = "Please provide TRANMID, Version A and Version B to compare.";
+                return RedirectToAction("EditLogSealBill", new { tranmid = tranmid });
+            }
+
+            versionA = (versionA ?? string.Empty).Trim();
+            versionB = (versionB ?? string.Empty).Trim();
+            string gidnoString = tranmid.HasValue ? tranmid.Value.ToString() : "";
+
+            var baseLabel = "v0-" + gidnoString;
+            if (string.Equals(versionA, "0", StringComparison.OrdinalIgnoreCase) || string.Equals(versionA, "V0", StringComparison.OrdinalIgnoreCase) || string.Equals(versionA, "v0", StringComparison.OrdinalIgnoreCase))
+                versionA = baseLabel;
+            if (string.Equals(versionB, "0", StringComparison.OrdinalIgnoreCase) || string.Equals(versionB, "V0", StringComparison.OrdinalIgnoreCase) || string.Equals(versionB, "v0", StringComparison.OrdinalIgnoreCase))
+                versionB = baseLabel;
+
+            var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+            var a = new List<scfs_erp.Models.GateInDetailEditLogRow>();
+            var b = new List<scfs_erp.Models.GateInDetailEditLogRow>();
+            if (cs != null && !string.IsNullOrWhiteSpace(cs.ConnectionString))
+            {
+                using (var sql = new SqlConnection(cs.ConnectionString))
+                using (var cmd = new SqlCommand(@"SELECT [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
+                                                FROM [dbo].[GateInDetailEditLog]
+                                                WHERE [GIDNO]=@GIDNO AND [Modules]='SealBill' AND RTRIM(LTRIM([Version]))=@V", sql))
+                {
+                    cmd.Parameters.Add("@GIDNO", System.Data.SqlDbType.NVarChar, 50);
+                    cmd.Parameters.Add("@V", System.Data.SqlDbType.NVarChar, 100);
+
+                    sql.Open();
+                    cmd.Parameters["@GIDNO"].Value = gidnoString;
+                    cmd.Parameters["@V"].Value = versionA.Trim();
+                    using (var r = cmd.ExecuteReader())
+                    {
+                        while (r.Read())
+                        {
+                            a.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                            {
+                                GIDNO = gidnoString,
+                                FieldName = Convert.ToString(r["FieldName"]),
+                                OldValue = r["OldValue"] == DBNull.Value ? null : Convert.ToString(r["OldValue"]),
+                                NewValue = r["NewValue"] == DBNull.Value ? null : Convert.ToString(r["NewValue"]),
+                                ChangedBy = Convert.ToString(r["ChangedBy"]),
+                                ChangedOn = r["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r["ChangedOn"]) : DateTime.MinValue,
+                                Version = versionA,
+                                Modules = Convert.ToString(r["Modules"])
+                            });
+                        }
+                    }
+
+                    cmd.Parameters["@V"].Value = versionB.Trim();
+                    using (var r2 = cmd.ExecuteReader())
+                    {
+                        while (r2.Read())
+                        {
+                            b.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                            {
+                                GIDNO = gidnoString,
+                                FieldName = Convert.ToString(r2["FieldName"]),
+                                OldValue = r2["OldValue"] == DBNull.Value ? null : Convert.ToString(r2["OldValue"]),
+                                NewValue = r2["NewValue"] == DBNull.Value ? null : Convert.ToString(r2["NewValue"]),
+                                ChangedBy = Convert.ToString(r2["ChangedBy"]),
+                                ChangedOn = r2["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r2["ChangedOn"]) : DateTime.MinValue,
+                                Version = versionB,
+                                Modules = Convert.ToString(r2["Modules"])
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Map values
+            try
+            {
+                var dictBank = context.bankmasters.ToDictionary(x => x.BANKMID, x => x.BANKMDESC);
+                var dictCate = context.categorymasters.ToDictionary(x => x.CATEID, x => x.CATENAME);
+                var dictTariff = context.tariffmasters.ToDictionary(x => x.TARIFFMID, x => x.TARIFFMDESC);
+                var dictMode = context.transactionmodemaster.ToDictionary(x => x.TRANMODE, x => x.TRANMODEDETL);
+
+                Func<string, string, string> Map = (field, val) =>
+                {
+                    if (string.IsNullOrWhiteSpace(val)) return val;
+                    try
+                    {
+                        int id;
+                        if (field == "BANKMID" && int.TryParse(val, out id) && dictBank.ContainsKey(id))
+                            return dictBank[id];
+                        if (field == "LCATEID" && int.TryParse(val, out id) && dictCate.ContainsKey(id))
+                            return dictCate[id];
+                        if (field == "TARIFFMID" && int.TryParse(val, out id) && dictTariff.ContainsKey(id))
+                            return dictTariff[id];
+                        if (field == "TRANMODE" && int.TryParse(val, out id) && dictMode.ContainsKey(id))
+                            return dictMode[id];
+                    }
+                    catch { }
+                    return val;
+                };
+
+                Func<string, string> Friendly = field =>
+                {
+                    var fieldNameMap = GetTransactionFieldDisplayNames();
+                    if (fieldNameMap.ContainsKey(field)) return fieldNameMap[field];
+                    return field.Replace("_", " ").Trim();
+                };
+
+                foreach (var row in a)
+                {
+                    row.OldValue = Map(row.FieldName, row.OldValue);
+                    row.NewValue = Map(row.FieldName, row.NewValue);
+                    row.FieldName = Friendly(row.FieldName);
+                }
+                foreach (var row in b)
+                {
+                    row.OldValue = Map(row.FieldName, row.OldValue);
+                    row.NewValue = Map(row.FieldName, row.NewValue);
+                    row.FieldName = Friendly(row.FieldName);
+                }
+            }
+            catch { /* Best-effort mapping */ }
+
+            ViewBag.GIDNO = gidnoString;
+            ViewBag.VersionA = versionA;
+            ViewBag.VersionB = versionB;
+            ViewBag.RowsA = a;
+            ViewBag.RowsB = b;
+            ViewBag.Module = "SealBill";
+            return View("~/Views/ImportGateIn/EditLogGateInCompare.cshtml");
+        }
+
+        private static Dictionary<string, string> GetTransactionFieldDisplayNames()
+        {
+            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                {"TRANDATE", "Date"}, {"TRANTIME", "Date/Time"}, {"TRANDNO", "Bill Number"}, {"TRANNO", "No"},
+                {"TRANREFID", "CHA"}, {"TRANREFNAME", "CHA"}, {"BANKMID", "Bank"}, {"LCATEID", "Labour"},
+                {"TRANMODE", "Mode"}, {"TRANMODEDETL", "Mode Detail"}, {"TRANGAMT", "Gross Amount"}, {"TRANNAMT", "Net Amount"},
+                {"TRANROAMT", "Round Off Amount"}, {"TRANREFAMT", "Amount"}, {"TRANRMKS", "Remarks"},
+                {"TRANCGSTAMT", "C.G.S.T."}, {"TRANSGSTAMT", "S.G.S.T."}, {"TRANIGSTAMT", "I.G.S.T."},
+                {"CATEAID", "Location"}, {"STATEID", "State"}, {"CATEAGSTNO", "GST NO"}, {"REGSTRID", "Tax Type"},
+                {"DISPSTATUS", "Status"}, {"PRCSDATE", "Process Date"},
+                {"TRANBTYPE", "Bill Type"}, {"TRANREFNO", "Number"}, {"TRANREFDATE", "Date"},
+                {"TRANTALLYCHAID", "Tally CHA"}, {"TRANTALLYCHANAME", "Tally CHA"}, {"TCATEAID", "Tally CHA Location"}, 
+                {"TCATEAGSTNO", "GST NO"}, {"TSTATEID", "State"}, {"TRANIMPADDR1", "Address 1"}, 
+                {"TRANIMPADDR2", "Address 2"}, {"TRANIMPADDR3", "Address 3"}, {"TRANIMPADDR4", "Address 4"},
+                {"STRG_HSNCODE", "Storage HSN Code"}, {"HANDL_HSNCODE", "Handling HSN Code"},
+                {"STRG_TAXABLE_AMT", "Storage Taxable Amount"}, {"HANDL_TAXABLE_AMT", "Handling Taxable Amount"},
+                {"STRG_CGST_EXPRN", "Storage CGST %"}, {"STRG_SGST_EXPRN", "Storage SGST %"}, {"STRG_IGST_EXPRN", "Storage IGST %"},
+                {"STRG_CGST_AMT", "Storage CGST Amount"}, {"STRG_SGST_AMT", "Storage SGST Amount"}, {"STRG_IGST_AMT", "Storage IGST Amount"},
+                {"HANDL_CGST_EXPRN", "Handling CGST %"}, {"HANDL_SGST_EXPRN", "Handling SGST %"}, {"HANDL_IGST_EXPRN", "Handling IGST %"},
+                {"HANDL_CGST_AMT", "Handling CGST Amount"}, {"HANDL_SGST_AMT", "Handling SGST Amount"}, {"HANDL_IGST_AMT", "Handling IGST Amount"},
+                {"TRANBILLREFNO", "Bill Reference No"}, {"TRANLMID", "Seal ID"}, {"TRANLMNO", "Seal No"},
+                {"TRANSAMT", "Storage Amount"}, {"TRANEAMT", "Energy Amount"},
+                {"TRANFAMT", "Fuel Amount"}, {"TRANPAMT", "PTI Amount"}, {"TRANTCAMT", "Total Charge Amount"},
+                {"TRAN_COVID_DISC_AMT", "COVID Discount Amount"}
+            };
+        }
+
+        // ========================= Edit Logging Helper Methods =========================
+        private void LogTransactionEdits(TransactionMaster before, TransactionMaster after, string userId)
+        {
+            if (before == null || after == null) return;
+            var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+            if (cs == null || string.IsNullOrWhiteSpace(cs.ConnectionString)) return;
+
+            var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "TRANMID", "COMPYID", "SDPTID", "PRCSDATE", "LMUSRID", "CUSRID",
+                "TRANTID", "TRANPCOUNT", "TRANCSNAME", "LEMID", "TRANAHAMT",
+                "TRANHBLNO", "TRANPONO", "TRANIMPADDR1", "TRANIMPADDR2", "TRANIMPADDR3", "TRANIMPADDR4",
+                "SLABNARN_HANDLDESC", "SLABNARN_ADNLDESC", "SLABNARN_STS",
+                "TRANTALLYCHAID", "TRANTALLYCHANAME", "TCATEAID", "TCATEAGSTNO", "TSTATEID",
+                "TALLYSTAT", "IRNNO", "ACKNO", "ACKDT", "QRCODEPATH", "CATEAID", "STATEID", "CATEAGSTNO",
+                "TRANGSTNO", "TRANPAMT", "TRANHAMT", "TRANLMDATE", "TRANLSDATE", "TRANNARTN", "TRANREFBNAME"
+            };
+
+            var gidno = after.TRANMID.ToString();
+            int nextVersion = 1;
+            try
+            {
+                using (var sql = new SqlConnection(cs.ConnectionString))
+                using (var cmd = new SqlCommand(@"
+                    SELECT ISNULL(
+                        MAX(TRY_CAST(
+                            SUBSTRING([Version], 2, 
+                                CASE WHEN CHARINDEX('-', [Version]) > 0 
+                                     THEN CHARINDEX('-', [Version]) - 2 
+                                     ELSE LEN([Version]) - 1
+                                END
+                            ) AS INT)
+                        ), 0) + 1
+                    FROM [dbo].[GateInDetailEditLog]
+                    WHERE [GIDNO] = @GIDNO AND [Modules] = 'SealBill'", sql))
+                {
+                    cmd.Parameters.AddWithValue("@GIDNO", gidno);
+                    sql.Open();
+                    var obj = cmd.ExecuteScalar();
+                    if (obj != null && obj != DBNull.Value)
+                        nextVersion = Convert.ToInt32(obj);
+                }
+            }
+            catch { /* ignore logging version errors */ }
+
+            var versionLabel = $"V{nextVersion}-{gidno}";
+            
+            var props = typeof(TransactionMaster).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            foreach (var p in props)
+            {
+                if (!p.CanRead) continue;
+                if (p.PropertyType.IsClass && p.PropertyType != typeof(string) && !p.PropertyType.IsValueType) continue;
+                if (exclude.Contains(p.Name)) continue;
+
+                var ov = p.GetValue(before, null);
+                var nv = p.GetValue(after, null);
+
+                if (BothNull(ov, nv)) continue;
+
+                var type = Nullable.GetUnderlyingType(p.PropertyType) ?? p.PropertyType;
+                bool changed;
+
+                if (type == typeof(decimal))
+                {
+                    var d1 = ToNullableDecimal(ov) ?? 0m;
+                    var d2 = ToNullableDecimal(nv) ?? 0m;
+                    changed = d1 != d2;
+                }
+                else if (type == typeof(int) || type == typeof(long) || type == typeof(short))
+                {
+                    var i1 = Convert.ToInt64(ov ?? 0);
+                    var i2 = Convert.ToInt64(nv ?? 0);
+                    changed = i1 != i2;
+                }
+                else if (type == typeof(DateTime))
+                {
+                    var t1 = ov != null && ov != DBNull.Value ? Convert.ToDateTime(ov) : DateTime.MinValue;
+                    var t2 = nv != null && nv != DBNull.Value ? Convert.ToDateTime(nv) : DateTime.MinValue;
+                    changed = t1 != t2;
+                }
+                else if (type == typeof(bool))
+                {
+                    var b1 = ov != null && ov != DBNull.Value && Convert.ToBoolean(ov);
+                    var b2 = nv != null && nv != DBNull.Value && Convert.ToBoolean(nv);
+                    changed = b1 != b2;
+                }
+                else if (type == typeof(string))
+                {
+                    var s1 = (Convert.ToString(ov) ?? string.Empty).Trim();
+                    var s2 = (Convert.ToString(nv) ?? string.Empty).Trim();
+                    bool def1 = string.IsNullOrEmpty(s1) || s1 == "-" || s1 == "0" || s1 == "0.0" || s1 == "0.00" || s1 == "0.000" || s1 == "0.0000";
+                    bool def2 = string.IsNullOrEmpty(s2) || s2 == "-" || s2 == "0" || s2 == "0.0" || s2 == "0.00" || s2 == "0.000" || s2 == "0.0000";
+                    if (def1 && def2) continue;
+                    changed = !string.Equals(s1, s2, StringComparison.Ordinal);
+                }
+                else
+                {
+                    var s1 = FormatVal(ov);
+                    var s2 = FormatVal(nv);
+                    changed = !string.Equals(s1, s2, StringComparison.Ordinal);
+                }
+
+                if (!changed) continue;
+
+                var os = FormatValForLogging(p.Name, ov);
+                var ns = FormatValForLogging(p.Name, nv);
+
+                InsertEditLogRow(cs.ConnectionString, gidno, p.Name, os, ns, userId, versionLabel, "SealBill");
+            }
+        }
+
+        private string FormatValForLogging(string fieldName, object value)
+        {
+            var formattedValue = FormatVal(value);
+            if (string.IsNullOrEmpty(formattedValue)) return formattedValue;
+
+            try
+            {
+                int lookupId;
+                if (fieldName == "BANKMID" && int.TryParse(formattedValue, out lookupId))
+                {
+                    var bank = context.bankmasters.FirstOrDefault(x => x.BANKMID == lookupId);
+                    if (bank != null) return bank.BANKMDESC;
+                }
+                else if (fieldName == "LCATEID" && int.TryParse(formattedValue, out lookupId))
+                {
+                    var cate = context.categorymasters.FirstOrDefault(x => x.CATEID == lookupId);
+                    if (cate != null) return cate.CATENAME;
+                }
+                else if (fieldName == "TARIFFMID" && int.TryParse(formattedValue, out lookupId))
+                {
+                    var tariff = context.tariffmasters.FirstOrDefault(x => x.TARIFFMID == lookupId);
+                    if (tariff != null) return tariff.TARIFFMDESC;
+                }
+                else if (fieldName == "TRANMODE" && int.TryParse(formattedValue, out lookupId))
+                {
+                    var mode = context.transactionmodemaster.FirstOrDefault(x => x.TRANMODE == lookupId);
+                    if (mode != null) return mode.TRANMODEDETL;
+                }
+            }
+            catch { }
+
+            return formattedValue;
+        }
+
+        private static string FormatVal(object v)
+        {
+            if (v == null || v == DBNull.Value) return string.Empty;
+            if (v is DateTime dt) return dt.ToString("yyyy-MM-dd HH:mm:ss");
+            return Convert.ToString(v);
+        }
+
+        private static bool BothNull(object a, object b)
+        {
+            return (a == null || a == DBNull.Value) && (b == null || b == DBNull.Value);
+        }
+
+        private static decimal? ToNullableDecimal(object v)
+        {
+            if (v == null || v == DBNull.Value) return null;
+            if (decimal.TryParse(Convert.ToString(v), out decimal d)) return d;
+            return null;
+        }
+
+        private static void InsertEditLogRow(string connectionString, string gidno, string fieldName, string oldValue, string newValue, string changedBy, string versionLabel, string modules)
+        {
+            try
+            {
+                using (var sql = new SqlConnection(connectionString))
+                {
+                    sql.Open();
+                    using (var cmd = new SqlCommand(@"
+                        INSERT INTO [dbo].[GateInDetailEditLog] ([GIDNO], [FieldName], [OldValue], [NewValue], [ChangedBy], [ChangedOn], [Version], [Modules])
+                        VALUES (@GIDNO, @FieldName, @OldValue, @NewValue, @ChangedBy, GETDATE(), @Version, @Modules)", sql))
+                    {
+                        cmd.Parameters.AddWithValue("@GIDNO", gidno ?? (object)DBNull.Value);
+                        cmd.Parameters.AddWithValue("@FieldName", fieldName ?? (object)DBNull.Value);
+                        cmd.Parameters.AddWithValue("@OldValue", string.IsNullOrEmpty(oldValue) ? (object)DBNull.Value : oldValue);
+                        cmd.Parameters.AddWithValue("@NewValue", string.IsNullOrEmpty(newValue) ? (object)DBNull.Value : newValue);
+                        cmd.Parameters.AddWithValue("@ChangedBy", string.IsNullOrEmpty(changedBy) ? (object)DBNull.Value : changedBy);
+                        cmd.Parameters.AddWithValue("@Version", versionLabel ?? (object)DBNull.Value);
+                        cmd.Parameters.AddWithValue("@Modules", modules ?? (object)DBNull.Value);
+                        cmd.ExecuteNonQuery();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"InsertEditLogRow failed: {ex.Message}");
+            }
+        }
+
+        private void EnsureBaselineVersionZero(TransactionMaster snapshot, string userId)
+        {
+            if (snapshot == null) return;
+            var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+            if (cs == null || string.IsNullOrWhiteSpace(cs.ConnectionString)) return;
+
+            var gidno = snapshot.TRANMID.ToString();
+            var baselineVer = "v0-" + gidno;
+
+            try
+            {
+                using (var sql = new SqlConnection(cs.ConnectionString))
+                {
+                    sql.Open();
+                    using (var cmd = new SqlCommand(@"SELECT COUNT(*) FROM [dbo].[GateInDetailEditLog] 
+                                                    WHERE [GIDNO] = @GIDNO AND [Modules] = 'SealBill' 
+                                                    AND RTRIM(LTRIM([Version])) = @V", sql))
+                    {
+                        cmd.Parameters.AddWithValue("@GIDNO", gidno);
+                        cmd.Parameters.AddWithValue("@V", baselineVer);
+                        var exists = Convert.ToInt32(cmd.ExecuteScalar()) > 0;
+                        if (exists) return;
+                    }
+                }
+            }
+            catch { return; }
+
+            InsertBaselineSnapshot(snapshot, userId, cs.ConnectionString, gidno, baselineVer);
+        }
+
+        private void InsertBaselineSnapshot(TransactionMaster snapshot, string userId, string connectionString, string gidno, string baselineVer)
+        {
+            var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "TRANMID", "COMPYID", "SDPTID", "PRCSDATE", "LMUSRID", "CUSRID",
+                "TRANTID", "TRANPCOUNT", "TRANCSNAME", "LEMID", "TRANAHAMT",
+                "TRANHBLNO", "TRANPONO", "TRANIMPADDR1", "TRANIMPADDR2", "TRANIMPADDR3", "TRANIMPADDR4",
+                "SLABNARN_HANDLDESC", "SLABNARN_ADNLDESC", "SLABNARN_STS",
+                "TRANTALLYCHAID", "TRANTALLYCHANAME", "TCATEAID", "TCATEAGSTNO", "TSTATEID",
+                "TALLYSTAT", "IRNNO", "ACKNO", "ACKDT", "QRCODEPATH", "CATEAID", "STATEID", "CATEAGSTNO",
+                "TRANGSTNO", "TRANPAMT", "TRANHAMT", "TRANLMDATE", "TRANLSDATE", "TRANNARTN", "TRANREFBNAME"
+            };
+
+            var props = typeof(TransactionMaster).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            foreach (var p in props)
+            {
+                if (!p.CanRead) continue;
+                if (p.PropertyType.IsClass && p.PropertyType != typeof(string) && !p.PropertyType.IsValueType) continue;
+                if (exclude.Contains(p.Name)) continue;
+
+                var valObj = p.GetValue(snapshot, null);
+                var type = Nullable.GetUnderlyingType(p.PropertyType) ?? p.PropertyType;
+
+                if (type == typeof(string))
+                {
+                    var s = (Convert.ToString(valObj) ?? string.Empty).Trim();
+                    bool isDefault = string.IsNullOrEmpty(s) || s == "-" || s == "0" || s == "0.0" || s == "0.00" || s == "0.000" || s == "0.0000";
+                    if (isDefault) continue;
+                }
+                else if (type == typeof(int) || type == typeof(long) || type == typeof(short))
+                {
+                    var i = Convert.ToInt64(valObj ?? 0);
+                    if (i == 0) continue;
+                }
+                else if (type == typeof(decimal))
+                {
+                    var d = ToNullableDecimal(valObj) ?? 0m;
+                    if (d == 0m) continue;
+                }
+                else if (type == typeof(DateTime))
+                {
+                    var dt = valObj != null && valObj != DBNull.Value ? Convert.ToDateTime(valObj) : DateTime.MinValue;
+                    if (dt == DateTime.MinValue) continue;
+                }
+                else if (type == typeof(bool))
+                {
+                    var b = valObj != null && valObj != DBNull.Value && Convert.ToBoolean(valObj);
+                    if (!b) continue;
+                }
+
+                var formatted = FormatValForLogging(p.Name, valObj);
+                if (string.IsNullOrEmpty(formatted)) continue;
+
+                InsertEditLogRow(connectionString, gidno, p.Name, formatted, formatted, userId, baselineVer, "SealBill");
+            }
+        }
+
     }//----------End of Class
 }//-------------End of namespace

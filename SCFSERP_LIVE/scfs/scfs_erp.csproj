@@ -1435,6 +1435,7 @@
     <Compile Include="Models\GateOutDetail.cs" />
     <Compile Include="Models\GPModeMaster.cs" />
     <Compile Include="Models\GateInDetail.cs" />
+    <Compile Include="Models\GateInDetailEditLogRow.cs" />
     <Compile Include="Models\GodownMaster.cs" />
     <Compile Include="Models\GradeMaster.cs" />
     <Compile Include="Models\HSNCodeMaster.cs" />

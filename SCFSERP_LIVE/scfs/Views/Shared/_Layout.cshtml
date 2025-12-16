@@ -294,6 +294,9 @@
                     <li style="width:20px">
                         <a class="navbar_me"><i class="fa fa-bars fa-fw"></i></a>
                     </li>
+                    <li>
+                        @Html.ActionLink("Edit Log", "EditLog", "ImportGateIn", null, new { @class = "navbar-link" })
+                    </li>
                     @if ((Session["Group"].ToString() == "SuperAdmin") || (Session["Group"].ToString() == "Admin"))
                     {
 
