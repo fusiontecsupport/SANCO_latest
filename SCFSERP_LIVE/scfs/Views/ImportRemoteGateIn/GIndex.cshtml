@@ -198,7 +198,7 @@
                 cpurl = "http://216.172.100.137:8080/cfsrpt/igatein.pdf";
 
                 var pdf = $.post(turl, function () {
-                    alert("success");
+                    console.log("PDF generated successfully");
                 })
                     .success(function () { })
                     .complete(function () { });
@@ -241,7 +241,7 @@
                                 response = JSON.parse(response);
                             } catch (e) {
                                 console.error("Failed to parse response:", e);
-                                alert("Error parsing API response: " + e.message);
+                                btn.prop("disabled", false).html('<i class="fa fa-cloud"></i> Call API');
                                 return;
                             }
                         }
@@ -263,11 +263,10 @@
                         // Convert to string if it's not already
                         if (apiId) {
                             apiId = String(apiId);
-                            alert("API Response ID:\n" + apiId);
+                            console.log("API Response ID:", apiId);
                         } else {
                             // Debug: show what we got
                             console.log("Could not find ID. Response structure:", JSON.stringify(response, null, 2));
-                            alert("ID not found in response. Check console for details.\n\nResponse:\n" + JSON.stringify(response, null, 2));
                         }
                     },
                     error: function (xhr, status, error) {
@@ -276,7 +275,7 @@
                         if (xhr.responseText) {
                             errorMsg += "\nResponse: " + xhr.responseText.substring(0, 200);
                         }
-                        alert(errorMsg);
+                        console.error(errorMsg);
                     }
                 });
                 return false;
@@ -373,9 +372,9 @@
                             if (apiId) {
                                 apiId = String(apiId);
                                 bearerToken = apiId;
-                                alert("API Response ID:\n" + apiId);
+                                console.log("API Response ID:", apiId);
                                 
-                                // After user clicks OK on first alert, call the second API
+                                // Call the second API directly
                                 if (containerNumber) {
                                     btn.prop("disabled", true).html("Calling LDB API...");
                                     
@@ -385,8 +384,10 @@
                                     }
                                     
                                     if (!bearerToken) {
-                                        alert("Bearer token not available. Please try again.");
+                                        console.error("Bearer token not available. Please try again.");
                                         btn.prop("disabled", false).html(originalText);
+                                        // Still navigate to form even if token is missing
+                                        window.location.href = originalHref;
                                         return;
                                     }
 
@@ -410,9 +411,8 @@
                                                 }
                                             }
                                             
-                                            // Show the LDB API result in an alert
-                                            var ldbResultText = JSON.stringify(ldbResponse, null, 2);
-                                            alert("LDB API Result:\n" + ldbResultText);
+                                            // Log the LDB API result
+                                            console.log("LDB API Result:", ldbResponse);
                                             
                                             // Store LDB data in Session via AJAX call
                                             var ldbDataJson = JSON.stringify(ldbResponse);
@@ -429,7 +429,7 @@
                                                         // Navigate to the form after storing data in Session
                                                         window.location.href = originalHref;
                                                     } else {
-                                                        alert("Error storing LDB data: " + storeResponse.message);
+                                                        console.error("Error storing LDB data: " + storeResponse.message);
                                                         // Still navigate to form
                                                         window.location.href = originalHref;
                                                     }
@@ -447,7 +447,7 @@
                                             if (xhr.responseText) {
                                                 errorMsg += "\nResponse: " + xhr.responseText.substring(0, 200);
                                             }
-                                            alert(errorMsg);
+                                            console.error(errorMsg);
                                             // Still navigate to form even if LDB API fails
                                             window.location.href = originalHref;
                                         }
@@ -459,7 +459,8 @@
                             } else {
                                 // Debug: show what we got
                                 console.log("Could not find ID. Response structure:", JSON.stringify(response, null, 2));
-                                alert("ID not found in response. Check console for details.\n\nResponse:\n" + JSON.stringify(response, null, 2));
+                                // Still navigate to form even if ID not found
+                                window.location.href = originalHref;
                             }
                         },
                         error: function (xhr, status, error) {
@@ -468,7 +469,9 @@
                             if (xhr.responseText) {
                                 errorMsg += "\nResponse: " + xhr.responseText.substring(0, 200);
                             }
-                            alert(errorMsg);
+                            console.error(errorMsg);
+                            // Still navigate to form even if API fails
+                            window.location.href = originalHref;
                         }
                     });
                     return false;
@@ -487,7 +490,7 @@
                             id: idx, fld: "GATEINDETAIL"
                         },
                         function (data, status) {
-                            alert(data);
+                            console.log(data);
                             if (data == "Deleted Successfully ...")
                                 location.replace(base + "/ImportRemoteGateIn");
                         });

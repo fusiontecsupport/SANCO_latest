@@ -469,6 +469,60 @@
                                         </div>
                                     </div>
 
+                                    <div class="row">
+                                        <div class="col-lg-12">
+                                            <div class="panel panel-primary" id="job_list">
+                                                <div class="panel-heading navbar-inverse">
+                                                    License & Tax Information
+                                                </div>
+                                                <div class="panel-body">
+                                                    <div class="col-md-12">
+                                                        <div class="col-md-6">
+                                                            <div class="form-group">
+                                                                <label>License No</label>
+                                                                <input type="text" class="form-control" id="LICENSENO" name="LICENSENO" tabindex="-1" maxlength="50" />
+                                                            </div>
+                                                        </div>
+                                                        <div class="col-md-6">
+                                                            <div class="form-group">
+                                                                <label>License Date</label>
+                                                                <input type="text" class="form-control datepicker" id="LICENSEDATE" name="LICENSEDATE" tabindex="-1" placeholder="Please Select Date" />
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                    <div class="col-md-12">
+                                                        <div class="col-md-6">
+                                                            <div class="form-group">
+                                                                <label>PAN No</label>
+                                                                <input type="text" class="form-control" id="PANNO" name="PANNO" tabindex="-1" maxlength="10" />
+                                                            </div>
+                                                        </div>
+                                                        <div class="col-md-6">
+                                                            <div class="form-group">
+                                                                <label>GST No</label>
+                                                                <input type="text" class="form-control" id="GSTNO" name="GSTNO" tabindex="-1" maxlength="15" />
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                    <div class="col-md-12">
+                                                        <div class="col-md-6">
+                                                            <div class="form-group">
+                                                                <label>TIN No</label>
+                                                                <input type="text" class="form-control" id="TINNO" name="TINNO" tabindex="-1" maxlength="15" />
+                                                            </div>
+                                                        </div>
+                                                        <div class="col-md-6">
+                                                            <div class="form-group">
+                                                                <label>Tax ID</label>
+                                                                <input type="text" class="form-control" id="TAXID" name="TAXID" tabindex="-1" maxlength="20" />
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+
                                     @*<div class="col-md-12"><fieldset style="width:100%"><legend style="font-size:medium">Product Details</legend></fieldset></div>*@
 
 
@@ -476,6 +530,7 @@
                                     <div class="col-md-12 box-footer">
                                         @*<input type="button" name="back" value="Go Back" class="btn btn-primary btn-xs pull-left" onclick="JavaScript:history.back()" />*@
                                         <a href="@Url.Action("Index", "ImportGateIn")" class="btn btn-primary btn-xs  pull-left" onclick="javascript:return confirm('Are you sure you want to go back?')" tabindex="43">Go Back</a>
+                                        <input type="button" name="apiRequest" value="API Request" id="btnApiRequest" class="btn btn-info btn-xs" tabindex="14" style="margin-left: 5px;" />
                                         <input type="button" name="save2" value="Submit" id="btnsave" class="btn btn-success btn-xs btnsave" tabindex="15" />
                                         <input type="text" name="gity" value="@System.Web.HttpContext.Current.Session["GTY"]" id="txtgity" class="hidden" />
                                         @*<input type="submit" name="submit" value="Submit" class="btn btn-success btn-xs" id="save" tabindex="100" />*@
@@ -503,6 +558,36 @@
     {
         <script type="application/json" id="ldbDataJson" style="display: none;">@Html.Raw(ViewBag.LdbData)</script>
     }
+
+    @* API Request Modal *@
+    <div class="modal fade" id="apiRequestModal" tabindex="-1" role="dialog" aria-labelledby="apiRequestModalLabel">
+        <div class="modal-dialog modal-lg" role="document" style="width: 90%; max-width: 1200px;">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+                        <span aria-hidden="true">&times;</span>
+                    </button>
+                    <h4 class="modal-title" id="apiRequestModalLabel">API Request Data - Container: <span id="modalContainerNumber"></span></h4>
+                </div>
+                <div class="modal-body" style="min-height: 400px;">
+                    <div id="apiLoading" style="text-align: center; padding: 40px;">
+                        <i class="fa fa-spinner fa-spin fa-3x"></i>
+                        <p style="margin-top: 15px;">Loading API data...</p>
+                    </div>
+                    <div id="apiError" style="display: none; color: red; padding: 20px; background-color: #ffe6e6; border: 1px solid #ff9999; border-radius: 4px;">
+                        <strong>Error:</strong> <span id="apiErrorMessage"></span>
+                    </div>
+                    <div id="apiContent" style="display: none;">
+                        <label style="font-weight: bold; margin-bottom: 10px; display: block;">API Response:</label>
+                        <pre id="apiDataDisplay" style="max-height: 500px; overflow-y: auto; overflow-x: auto; background-color: #f5f5f5; padding: 15px; border-radius: 4px; white-space: pre-wrap; word-wrap: break-word; color: #333; font-family: 'Courier New', monospace; font-size: 12px; border: 1px solid #ddd; margin: 0;"></pre>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-default" data-dismiss="modal">Close</button>
+                </div>
+            </div>
+        </div>
+    </div>
 </section>
 
 @section Scripts {
@@ -2705,6 +2790,169 @@
 
 
         }
+
+        // API Request Button Click Handler
+        $(document).ready(function () {
+            $("#btnApiRequest").click(function () {
+                var containerNumber = $("#CONTNRNO").val();
+                
+                if (!containerNumber || containerNumber.trim() === "") {
+                    alert("Please enter a Container Number first.");
+                    $("#CONTNRNO").focus();
+                    return;
+                }
+
+                // Show modal and reset content
+                $("#modalContainerNumber").text(containerNumber.trim());
+                $("#apiRequestModal").modal("show");
+                $("#apiLoading").show();
+                $("#apiError").hide();
+                $("#apiContent").hide();
+                $("#apiErrorMessage").text("");
+                $("#apiDataDisplay").text(""); // Clear previous data
+
+                // Call API
+                var apiUrl = "@Url.Action("CallULIPLDBAPI", "ImportRemoteGateIn")";
+                if (!apiUrl || apiUrl === "") {
+                    apiUrl = "/ImportRemoteGateIn/CallULIPLDBAPI";
+                }
+
+                var requestData = {
+                    containerNumber: containerNumber.trim()
+                };
+
+                $.ajax({
+                    url: apiUrl,
+                    type: "POST",
+                    contentType: "application/json",
+                    data: JSON.stringify(requestData),
+                    dataType: "text",
+                    success: function (response) {
+                        console.log("API Response received:", response);
+                        console.log("Response type:", typeof response);
+                        console.log("Response length:", response ? response.length : 0);
+                        
+                        $("#apiLoading").hide();
+                        
+                        // Check if response is empty
+                        if (!response || response.trim() === "") {
+                            $("#apiErrorMessage").text("API returned empty response.");
+                            $("#apiError").show();
+                            return;
+                        }
+                        
+                        try {
+                            // Parse the JSON string response
+                            var jsonResponse;
+                            if (typeof response === 'string') {
+                                jsonResponse = JSON.parse(response);
+                            } else {
+                                jsonResponse = response;
+                            }
+                            
+                            console.log("Parsed JSON:", jsonResponse);
+                            
+                            // Check if response has any data
+                            if (!jsonResponse || (typeof jsonResponse === 'object' && Object.keys(jsonResponse).length === 0)) {
+                                $("#apiErrorMessage").text("API returned an empty response object.");
+                                $("#apiError").show();
+                                return;
+                            }
+                            
+                            // Format and display the response with proper indentation
+                            var formattedData = JSON.stringify(jsonResponse, null, 2);
+                            
+                            // Check if formatted data is empty
+                            if (!formattedData || formattedData.trim() === "" || formattedData === "{}" || formattedData === "[]") {
+                                $("#apiErrorMessage").text("No data to display. Response: " + formattedData);
+                                $("#apiError").show();
+                                return;
+                            }
+                            
+                            console.log("Formatted data length:", formattedData.length);
+                            console.log("First 200 chars:", formattedData.substring(0, 200));
+                            
+                            // Display the formatted JSON - using both text() and html() as fallback
+                            var $display = $("#apiDataDisplay");
+                            $display.text(formattedData);
+                            
+                            // Verify the content was set
+                            var displayContent = $display.text();
+                            if (!displayContent || displayContent.trim() === "") {
+                                // Fallback: try using html with escaped content
+                                $display.html($("<div>").text(formattedData).html());
+                                displayContent = $display.text();
+                            }
+                            
+                            // Force show the content div
+                            $("#apiContent").css({
+                                "display": "block",
+                                "visibility": "visible"
+                            });
+                            
+                            console.log("Content set in display element. Length:", displayContent ? displayContent.length : 0);
+                            console.log("First 100 chars of displayed content:", displayContent ? displayContent.substring(0, 100) : "EMPTY");
+                            console.log("Content div visible:", $("#apiContent").is(":visible"));
+                            console.log("Content div display style:", $("#apiContent").css("display"));
+                            
+                            if (!displayContent || displayContent.trim() === "") {
+                                $("#apiErrorMessage").text("Response received but could not be displayed. Raw response length: " + (response ? response.length : 0));
+                                $("#apiError").show();
+                                $("#apiContent").hide();
+                            }
+                        } catch (e) {
+                            console.error("Error parsing JSON:", e);
+                            console.error("Raw response:", response);
+                            
+                            // If parsing fails, display raw response
+                            if (response && response.trim() !== "") {
+                                $("#apiDataDisplay").text(response);
+                                $("#apiContent").show();
+                            } else {
+                                $("#apiErrorMessage").text("Failed to parse API response: " + e.message);
+                                $("#apiError").show();
+                            }
+                        }
+                    },
+                    error: function (xhr, status, error) {
+                        console.error("API Error:", error);
+                        console.error("Status:", status);
+                        console.error("XHR:", xhr);
+                        console.error("Response Text:", xhr.responseText);
+                        
+                        $("#apiLoading").hide();
+                        var errorMessage = "Failed to fetch API data.";
+                        
+                        if (xhr.responseJSON && xhr.responseJSON.message) {
+                            errorMessage = xhr.responseJSON.message;
+                        } else if (xhr.responseText) {
+                            try {
+                                var errorResponse = JSON.parse(xhr.responseText);
+                                if (errorResponse.message) {
+                                    errorMessage = errorResponse.message;
+                                } else if (errorResponse.error) {
+                                    errorMessage = errorResponse.error;
+                                } else {
+                                    errorMessage = xhr.responseText;
+                                }
+                            } catch (e) {
+                                // If it's not JSON, show the raw response
+                                if (xhr.responseText && xhr.responseText.trim() !== "") {
+                                    errorMessage = xhr.responseText;
+                                } else {
+                                    errorMessage = error || "Unknown error occurred.";
+                                }
+                            }
+                        } else {
+                            errorMessage = error || "Unknown error occurred. Status: " + status;
+                        }
+                        
+                        $("#apiErrorMessage").text(errorMessage);
+                        $("#apiError").show();
+                    }
+                });
+            });
+        });
     </script>
     @*@Scripts.Render("~/bundles/jqueryval")*@
 }
