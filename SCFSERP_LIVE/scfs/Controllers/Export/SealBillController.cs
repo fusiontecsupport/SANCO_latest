@@ -736,7 +736,14 @@ namespace scfs_erp.Controllers.Export
                             //........end of autonumber
                             context.transactionmaster.Add(transactionmaster);
                             context.SaveChanges();
-                            TRANMID = transactiondetail.TRANMID;
+                            TRANMID = transactionmaster.TRANMID;
+                            
+                            // Create baseline for new record
+                            try
+                            {
+                                EnsureBaselineVersionZero(transactionmaster, Session["CUSRID"]?.ToString() ?? "");
+                            }
+                            catch { /* ignore baseline creation errors */ }
                         }
                         else
                         {
