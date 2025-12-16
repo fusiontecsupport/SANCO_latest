@@ -10,6 +10,8 @@ using System.Data.SqlClient;
 using CrystalDecisions.CrystalReports.Engine;
 using CrystalDecisions.Shared;
 using System.Configuration;
+using System.Data.Entity;
+using System.Reflection;
 
 namespace scfs_erp.Controllers
 {
@@ -1047,10 +1049,22 @@ namespace scfs_erp.Controllers
             string todaydt = Convert.ToString(DateTime.Now);
             string todayd = Convert.ToString(DateTime.Now.Date);
 
+            string userId = Session["CUSRID"]?.ToString() ?? "";
+            OpenSheetMaster before = null;
+
             if (OSMID != 0)//Getting Primary id in Edit mode
             {
-
                 opensheetmaster = context.opensheetmasters.Find(OSMID);
+                // Capture before state for edit logging AFTER loading the entity
+                try
+                {
+                    before = context.opensheetmasters.AsNoTracking().FirstOrDefault(x => x.OSMID == OSMID);
+                    if (before != null)
+                    {
+                        EnsureBaselineVersionZero(before, userId);
+                    }
+                }
+                catch { /* ignore if baseline creation fails */ }
                // billentrymaster = context.billentrymasters.Find(BILLEMID);
             }
             if(BILLEMID != 0)
@@ -1269,12 +1283,43 @@ namespace scfs_erp.Controllers
                 opensheetmaster.OSMDNO = prfx.ToString();
                 context.opensheetmasters.Add(opensheetmaster);
                 context.SaveChanges();
+                
+                // Create baseline for new record
+                try
+                {
+                    var newRecord = context.opensheetmasters.AsNoTracking().FirstOrDefault(x => x.OSMID == opensheetmaster.OSMID);
+                    if (newRecord != null)
+                    {
+                        EnsureBaselineVersionZero(newRecord, userId);
+                    }
+                }
+                catch { /* ignore baseline creation errors */ }
             }
             else
             {
                 context.Entry(opensheetmaster).State = System.Data.Entity.EntityState.Modified;
-
                 context.SaveChanges();
+                
+                // Log changes after successful save - use opensheetmaster directly since it has the updated values after SaveChanges
+                if (before != null)
+                {
+                    try
+                    {
+                        System.Diagnostics.Debug.WriteLine($"OpenSheet SAVE: OSMID={opensheetmaster.OSMID}, OSMDNO={opensheetmaster.OSMDNO}, calling LogOpenSheetEdits");
+                        int nextVersion = CalculateNextVersion(opensheetmaster.OSMDNO);
+                        LogOpenSheetEdits(before, opensheetmaster, userId, nextVersion);
+                        System.Diagnostics.Debug.WriteLine($"LogOpenSheetEdits completed for OSMID={opensheetmaster.OSMID}");
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"OpenSheet edit logging failed: {ex.Message}");
+                        System.Diagnostics.Debug.WriteLine($"Stack trace: {ex.StackTrace}");
+                    }
+                }
+                else
+                {
+                    System.Diagnostics.Debug.WriteLine($"OpenSheet SAVE: before is null for OSMID={OSMID}");
+                }
             }
             if (TMPBOEID == 0)
             {
@@ -1292,25 +1337,45 @@ namespace scfs_erp.Controllers
                 }
             }
 
+            // Calculate version once before any logging to ensure master and detail edits use the same version
+            int nextVersion = CalculateNextVersion(opensheetmaster.OSMDNO);
+
             //--------------------Bill Entry Detail and Open Sheet Detail---------------------------
             string[] OSDID = F_Form.GetValues("OSDID");
             string[] FBILLEDID = F_Form.GetValues("BILLEDID");
             string[] F_GIDID = F_Form.GetValues("F_GIDID");
             string[] LSEALNO = F_Form.GetValues("LSEALNO");
             string[] SSEALNO = F_Form.GetValues("SSEALNO");
+            string[] CSEALNO = F_Form.GetValues("CSEALNO");
             string[] GIDATE = F_Form.GetValues("GIDATE");
 
 
             for (int count = 0; count < OSDID.Count(); count++)
             {
                 var OSDID_ = Convert.ToInt32(OSDID[count]); var BILLEDID = Convert.ToInt32(FBILLEDID[count]);
-                if (OSDID_ != 0) { opensheetdetail = context.opensheetdetails.Find(OSDID_); }
+                
+                // Capture before state for detail logging
+                OpenSheetDetail beforeDetail = null;
+                if (OSDID_ != 0) 
+                { 
+                    opensheetdetail = context.opensheetdetails.Find(OSDID_);
+                    beforeDetail = context.opensheetdetails.AsNoTracking().FirstOrDefault(x => x.OSDID == OSDID_);
+                }
+                else
+                {
+                    opensheetdetail = new OpenSheetDetail();
+                }
+                
                 if (BILLEDID != 0) { billentrydetail = context.billentrydetails.Find(BILLEDID); }
                 //----------OpenSheet Detail -----------------//
                 opensheetdetail.OSMID = opensheetmaster.OSMID;
                 opensheetdetail.GIDID = Convert.ToInt32(F_GIDID[count]);
                 opensheetdetail.LSEALNO = LSEALNO[count].ToString();
                 opensheetdetail.SSEALNO = SSEALNO[count].ToString();
+                if (CSEALNO != null && count < CSEALNO.Length && !string.IsNullOrEmpty(CSEALNO[count]))
+                {
+                    opensheetdetail.CSEALNO = CSEALNO[count].ToString();
+                }
                 opensheetdetail.GIDATE = Convert.ToDateTime(GIDATE[count]).Date;
                 opensheetdetail.BILLEDID = billentrydetail.BILLEDID;
                 opensheetdetail.INSPTYPE = Convert.ToInt16(F_Form["INSP_TYPE"]);
@@ -1325,11 +1390,44 @@ namespace scfs_erp.Controllers
                 {
                     context.opensheetdetails.Add(opensheetdetail);
                     context.SaveChanges();
+                    
+                    // Log new detail record
+                    try
+                    {
+                        System.Diagnostics.Debug.WriteLine($"OpenSheet DETAIL SAVE: New record OSDID={opensheetdetail.OSDID}, OSMDNO={opensheetmaster.OSMDNO}, calling LogOpenSheetDetailEdits");
+                        LogOpenSheetDetailEdits(null, opensheetdetail, opensheetmaster.OSMDNO, userId, nextVersion);
+                        System.Diagnostics.Debug.WriteLine($"LogOpenSheetDetailEdits completed for new detail OSDID={opensheetdetail.OSDID}");
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"OpenSheet detail logging failed for new record: {ex.Message}");
+                        System.Diagnostics.Debug.WriteLine($"Stack trace: {ex.StackTrace}");
+                    }
                 }
                 else
                 {
                     context.Entry(opensheetdetail).State = System.Data.Entity.EntityState.Modified;
                     context.SaveChanges();
+                    
+                    // Log detail changes (use the same version calculated earlier)
+                    if (beforeDetail != null)
+                    {
+                        try
+                        {
+                            System.Diagnostics.Debug.WriteLine($"OpenSheet DETAIL SAVE: Existing record OSDID={opensheetdetail.OSDID}, OSMDNO={opensheetmaster.OSMDNO}, calling LogOpenSheetDetailEdits");
+                            LogOpenSheetDetailEdits(beforeDetail, opensheetdetail, opensheetmaster.OSMDNO, userId, nextVersion);
+                            System.Diagnostics.Debug.WriteLine($"LogOpenSheetDetailEdits completed for existing detail OSDID={opensheetdetail.OSDID}");
+                        }
+                        catch (Exception ex)
+                        {
+                            System.Diagnostics.Debug.WriteLine($"OpenSheet detail logging failed for existing record: {ex.Message}");
+                            System.Diagnostics.Debug.WriteLine($"Stack trace: {ex.StackTrace}");
+                        }
+                    }
+                    else
+                    {
+                        System.Diagnostics.Debug.WriteLine($"OpenSheet DETAIL SAVE: beforeDetail is null for OSDID={OSDID_}");
+                    }
                 }
                 //-------------bill entry detail-----------//
 
@@ -2003,6 +2101,982 @@ namespace scfs_erp.Controllers
                           select new { GIDATE = g.Max(t => t.GIDATE) }).ToList();
 
             return Json(result, JsonRequestBehavior.AllowGet);
+        }
+
+        public ActionResult EditLogOpenSheet(int? osmid, DateTime? from = null, DateTime? to = null, string user = null, string fieldName = null, string version = null)
+        {
+            if (Convert.ToInt32(Session["compyid"]) == 0) { return RedirectToAction("Login", "Account"); }
+
+            var list = new List<scfs_erp.Models.GateInDetailEditLogRow>();
+            var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+            if (cs != null && !string.IsNullOrWhiteSpace(cs.ConnectionString))
+            {
+                using (var sql = new SqlConnection(cs.ConnectionString))
+                {
+                    sql.Open();
+                    string query = @"SELECT TOP 2000 [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
+                                    FROM [dbo].[GateInDetailEditLog]
+                                    WHERE [Modules] = 'OpenSheet'";
+                    
+                    if (osmid.HasValue)
+                    {
+                        // Find OSMDNO from OSMID
+                        var openSheetRecord = context.opensheetmasters.AsNoTracking().FirstOrDefault(x => x.OSMID == osmid.Value);
+                        if (openSheetRecord != null && !string.IsNullOrEmpty(openSheetRecord.OSMDNO))
+                        {
+                            query += " AND [GIDNO] = @OSMDNO";
+                        }
+                        else
+                        {
+                            query += " AND CAST([GIDNO] AS INT) = @OSMID";
+                        }
+                    }
+
+                    if (from.HasValue)
+                        query += " AND [ChangedOn] >= @FROM";
+                    if (to.HasValue)
+                        query += " AND [ChangedOn] < DATEADD(day, 1, @TO)";
+                    if (!string.IsNullOrWhiteSpace(user))
+                        query += " AND [ChangedBy] LIKE @USERPAT";
+                    if (!string.IsNullOrWhiteSpace(fieldName))
+                        query += " AND [FieldName] LIKE @FIELDPAT";
+                    if (!string.IsNullOrWhiteSpace(version))
+                        query += " AND [Version] LIKE @VERPAT";
+
+                    query += " AND NOT (RTRIM(LTRIM([Version])) IN ('0','V0') OR LEFT(RTRIM(LTRIM([Version])),3) IN ('v0-','V0-'))";
+                    query += " ORDER BY [ChangedOn] DESC, [Version] DESC, [FieldName]";
+
+                    using (var cmd = new SqlCommand(query, sql))
+                    {
+                        if (osmid.HasValue)
+                        {
+                            var openSheetRecord = context.opensheetmasters.AsNoTracking().FirstOrDefault(x => x.OSMID == osmid.Value);
+                            if (openSheetRecord != null && !string.IsNullOrEmpty(openSheetRecord.OSMDNO))
+                            {
+                                cmd.Parameters.AddWithValue("@OSMDNO", openSheetRecord.OSMDNO);
+                            }
+                            else
+                            {
+                                cmd.Parameters.AddWithValue("@OSMID", osmid.Value);
+                            }
+                        }
+                        if (from.HasValue)
+                            cmd.Parameters.AddWithValue("@FROM", from.Value);
+                        if (to.HasValue)
+                            cmd.Parameters.AddWithValue("@TO", to.Value);
+                        if (!string.IsNullOrWhiteSpace(user))
+                            cmd.Parameters.AddWithValue("@USERPAT", "%" + user + "%");
+                        if (!string.IsNullOrWhiteSpace(fieldName))
+                            cmd.Parameters.AddWithValue("@FIELDPAT", "%" + fieldName + "%");
+                        if (!string.IsNullOrWhiteSpace(version))
+                            cmd.Parameters.AddWithValue("@VERPAT", "%" + version + "%");
+
+                        using (var r = cmd.ExecuteReader())
+                        {
+                            while (r.Read())
+                            {
+                                list.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                                {
+                                    GIDNO = Convert.ToString(r["GIDNO"]),
+                                    FieldName = Convert.ToString(r["FieldName"]),
+                                    OldValue = r["OldValue"] == DBNull.Value ? null : Convert.ToString(r["OldValue"]),
+                                    NewValue = r["NewValue"] == DBNull.Value ? null : Convert.ToString(r["NewValue"]),
+                                    ChangedBy = Convert.ToString(r["ChangedBy"]),
+                                    ChangedOn = r["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r["ChangedOn"]) : DateTime.MinValue,
+                                    Version = Convert.ToString(r["Version"]),
+                                    Modules = r["Modules"] == DBNull.Value ? null : Convert.ToString(r["Modules"])
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Map technical field names to friendly form labels and raw codes to display values
+            try
+            {
+                // Build lookup dictionaries
+                var dictCHA = context.categorymasters.Where(c => c.CATETID == 4 && c.DISPSTATUS == 0)
+                    .GroupBy(x => x.CATEID)
+                    .ToDictionary(g => g.Key, g => g.First().CATENAME);
+                
+                var dictCategory = context.categorymasters.Where(c => c.CATETID == 6 && c.DISPSTATUS == 0)
+                    .GroupBy(x => x.CATEID)
+                    .ToDictionary(g => g.Key, g => g.First().CATENAME);
+                
+                var dictUnit = context.unitmasters.Where(u => u.DISPSTATUS == 0)
+                    .GroupBy(x => x.UNITID)
+                    .ToDictionary(g => g.Key, g => g.First().UNITDESC);
+                
+                var dictViaType = context.opensheetviadetails
+                    .GroupBy(x => x.OSMTYPE)
+                    .ToDictionary(g => g.Key, g => g.First().OSMTYPEDESC);
+
+                string Map(string field, string raw)
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) return raw;
+                    int ival;
+                    // Handle Detail fields (prefixed with "Detail.")
+                    var fieldNameLocal = field;
+                    if (field != null && field.StartsWith("Detail.", StringComparison.OrdinalIgnoreCase))
+                    {
+                        fieldNameLocal = field.Substring(7); // Remove "Detail." prefix
+                    }
+                    switch (fieldNameLocal?.ToUpperInvariant())
+                    {
+                        case "CHAID":
+                            return int.TryParse(raw, out ival) && dictCHA.ContainsKey(ival) ? dictCHA[ival] : raw;
+                        case "OSMLCATEID":
+                        case "LCATEID":
+                            return int.TryParse(raw, out ival) && dictCategory.ContainsKey(ival) ? dictCategory[ival] : raw;
+                        case "OSMUNITID":
+                        case "UNITID":
+                            return int.TryParse(raw, out ival) && dictUnit.ContainsKey(ival) ? dictUnit[ival] : raw;
+                        case "OSMTYPE":
+                            // Lookup OpenSheetType description
+                            return int.TryParse(raw, out ival) && dictViaType.ContainsKey(ival) ? dictViaType[ival] : raw;
+                        case "DOTYPE":
+                            return raw == "1" ? "Yes" : raw == "0" ? "No" : raw;
+                        case "SCTYPE":
+                            return raw == "1" ? "Yes" : raw == "0" ? "No" : raw;
+                        case "OSMLDTYPE":
+                            return raw == "1" ? "LCL" : raw == "0" ? "FCL" : raw;
+                        case "OSBILLEDTO":
+                            return raw == "1" ? "IMPORTER" : raw == "0" ? "CHA" : raw;
+                        case "INSPTYPE":
+                            return raw == "1" ? "Yes" : raw == "0" ? "No" : raw;
+                        case "DISPSTATUS":
+                            return raw == "1" ? "CANCELLED" : raw == "0" ? "INBOOKS" : raw;
+                        default:
+                            return raw;
+                    }
+                }
+
+                string Friendly(string field)
+                {
+                    if (string.IsNullOrWhiteSpace(field)) return field;
+                    var f = field.Trim();
+                    // Handle Detail fields (prefixed with "Detail.")
+                    if (f.StartsWith("Detail.", StringComparison.OrdinalIgnoreCase))
+                    {
+                        f = f.Substring(7); // Remove "Detail." prefix
+                    }
+                    switch (f.ToUpperInvariant())
+                    {
+                        // Master fields
+                        case "OSMDATE": return "Open Sheet Date";
+                        case "OSMTIME": return "Open Sheet Time";
+                        case "OSMNO": return "Open Sheet No";
+                        case "OSMDNO": return "Open Sheet Display No";
+                        case "CHAID": return "CHA(Tally)";
+                        case "OSMNAME": return "CHA(Licence Name)";
+                        case "OSMCNAME": return "CHA Staff Name";
+                        case "OSMLNAME": return "Open Sheet L Name";
+                        case "OSMIGMNO": return "IGM No";
+                        case "OSMVSLNAME": return "Vessel Name";
+                        case "BOENO": return "BOE No";
+                        case "BOEDATE": return "BOE Date";
+                        case "OSMTYPE": return "Via";
+                        case "DOTYPE": return "DO Liner";
+                        case "DODATE": return "Validity Date";
+                        case "DONO": return "DO No";
+                        case "DOIDATE": return "DO Issue Date";
+                        case "SCTYPE": return "Seal Cut Type";
+                        case "SCDATE": return "Seal Cut Date";
+                        case "SCTIME": return "Seal Cut Time";
+                        case "SCDESC": return "Seal No's";
+                        case "SCREMRKS": return "Remarks";
+                        case "OSMBLNO": return "BL No";
+                        case "OSMBLDATE": return "BL Date";
+                        case "OSMIGMDATE": return "IGM Date";
+                        case "OSMLNO": return "Line No";
+                        case "OSMUNITID": return "Unit";
+                        case "OSMLCATEID": return "Labour";
+                        case "OSMAAMT": return "Assessable Value";
+                        case "OSMWGHT": return "Weight";
+                        case "OSMNOP": return "Nop";
+                        case "OSMTNOC": return "Total Number of Containers";
+                        case "OSMFNOC": return "Full Number of Containers";
+                        case "OSMLDTYPE": return "Load Type";
+                        case "OSBILLEDTO": return "Billed To";
+                        case "OSBILLREFNAME": return "Billing Name";
+                        case "OSMDUTYAMT": return "Duty Amount";
+                        case "OSBCHASTATEID": return "State";
+                        case "OSBBCHASTATEID": return "Billing State Code";
+                        case "OSBCHACATEAID": return "CHA Address type";
+                        case "OSBBCHACATEAID": return "CHA Address type";
+                        case "OSBCHACATEAGSTNO": return "CHA GST No";
+                        case "OSBBCHACATEAGSTNO": return "Billing GST No";
+                        case "OSBCHAADDR1": return "CHA Address 1";
+                        case "OSBCHAADDR2": return "CHA Address 2";
+                        case "OSBCHAADDR3": return "CHA Address 3";
+                        case "OSBCHAADDR4": return "CHA Address 4";
+                        case "OSBBCHAADDR1": return "Billing Address 1";
+                        case "OSBBCHAADDR2": return "Billing Address 2";
+                        case "OSBBCHAADDR3": return "Billing Address 3";
+                        case "OSBBCHAADDR4": return "Billing Address 4";
+                        case "OOCNO": return "OOC No";
+                        case "OOCDATE": return "OOC Date";
+                        case "DISPSTATUS": return "Status";
+                        // Detail fields
+                        case "GIDID": return "Gate In Detail ID";
+                        case "GIDATE": return "Gate In Date";
+                        case "LSEALNO": return "Liner Seal No";
+                        case "SSEALNO": return "SANCO Seal No";
+                        case "CSEALNO": return "Custom Seal No";
+                        case "BILLEDID": return "Billed ID";
+                        case "PRDTGID": return "Product Category";
+                        default: return field.StartsWith("Detail.", StringComparison.OrdinalIgnoreCase) ? "Detail." + f : field;
+                    }
+                }
+
+                foreach (var row in list)
+                {
+                    row.OldValue = Map(row.FieldName, row.OldValue);
+                    row.NewValue = Map(row.FieldName, row.NewValue);
+                    row.FieldName = Friendly(row.FieldName);
+                }
+            }
+            catch { /* Best-effort mapping; do not fail page if lookups have issues */ }
+
+            ViewBag.Module = "OpenSheet";
+            return View("~/Views/ImportGateIn/EditLogGateIn.cshtml", list);
+        }
+
+        public ActionResult EditLogOpenSheetCompare(int? osmid, string versionA, string versionB)
+        {
+            if (Convert.ToInt32(Session["compyid"]) == 0) { return RedirectToAction("Login", "Account"); }
+
+            // Fallbacks: try alternate parameter names
+            if (osmid == null)
+            {
+                int tmp;
+                var qsOsmid = Request["osmid"] ?? Request["id"];
+                if (!string.IsNullOrWhiteSpace(qsOsmid) && int.TryParse(qsOsmid, out tmp))
+                {
+                    osmid = tmp;
+                }
+            }
+
+            if (osmid == null || string.IsNullOrWhiteSpace(versionA) || string.IsNullOrWhiteSpace(versionB))
+            {
+                TempData["Err"] = "Please provide OSMID, Version A and Version B to compare.";
+                return RedirectToAction("EditLogOpenSheet", new { osmid = osmid });
+            }
+
+            // Get OSMDNO from OSMID
+            string osmdnoString = osmid.Value.ToString();
+            var openSheetRecord = context.opensheetmasters.AsNoTracking().FirstOrDefault(x => x.OSMID == osmid.Value);
+            if (openSheetRecord != null && !string.IsNullOrEmpty(openSheetRecord.OSMDNO))
+            {
+                osmdnoString = openSheetRecord.OSMDNO;
+            }
+
+            // Normalize version strings
+            versionA = (versionA ?? string.Empty).Trim().Replace("\t", "").Replace("\r", "").Replace("\n", "");
+            versionB = (versionB ?? string.Empty).Trim().Replace("\t", "").Replace("\r", "").Replace("\n", "");
+            
+            // Map '0' or 'v0'/'V0' to 'v0-<OSMDNO>' for baseline comparisons
+            if (osmid.HasValue)
+            {
+                var baseLabel = "v0-" + osmdnoString;
+                if (string.Equals(versionA, "0", StringComparison.OrdinalIgnoreCase) || 
+                    string.Equals(versionA, "V0", StringComparison.OrdinalIgnoreCase) || 
+                    string.Equals(versionA, "v0", StringComparison.OrdinalIgnoreCase))
+                    versionA = baseLabel;
+                if (string.Equals(versionB, "0", StringComparison.OrdinalIgnoreCase) || 
+                    string.Equals(versionB, "V0", StringComparison.OrdinalIgnoreCase) || 
+                    string.Equals(versionB, "v0", StringComparison.OrdinalIgnoreCase))
+                    versionB = baseLabel;
+            }
+
+            var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+            var rowsA = new List<scfs_erp.Models.GateInDetailEditLogRow>();
+            var rowsB = new List<scfs_erp.Models.GateInDetailEditLogRow>();
+
+            if (cs != null && !string.IsNullOrWhiteSpace(cs.ConnectionString))
+            {
+                using (var sql = new SqlConnection(cs.ConnectionString))
+                {
+                    sql.Open();
+                    // Fetch version A
+                    using (var cmd = new SqlCommand(@"
+                        SELECT [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
+                        FROM [dbo].[GateInDetailEditLog]
+                        WHERE [GIDNO] = @OSMDNO AND [Modules] = 'OpenSheet' AND [Version] = @VersionA
+                        ORDER BY [FieldName]", sql))
+                    {
+                        cmd.Parameters.AddWithValue("@OSMDNO", osmdnoString);
+                        cmd.Parameters.AddWithValue("@VersionA", versionA);
+                        using (var r = cmd.ExecuteReader())
+                        {
+                            while (r.Read())
+                            {
+                                rowsA.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                                {
+                                    GIDNO = Convert.ToString(r["GIDNO"]),
+                                    FieldName = Convert.ToString(r["FieldName"]),
+                                    OldValue = r["OldValue"] == DBNull.Value ? null : Convert.ToString(r["OldValue"]),
+                                    NewValue = r["NewValue"] == DBNull.Value ? null : Convert.ToString(r["NewValue"]),
+                                    ChangedBy = Convert.ToString(r["ChangedBy"]),
+                                    ChangedOn = r["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r["ChangedOn"]) : DateTime.MinValue,
+                                    Version = Convert.ToString(r["Version"]),
+                                    Modules = r["Modules"] == DBNull.Value ? null : Convert.ToString(r["Modules"])
+                                });
+                            }
+                        }
+                    }
+                    // Fetch version B
+                    using (var cmd = new SqlCommand(@"
+                        SELECT [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
+                        FROM [dbo].[GateInDetailEditLog]
+                        WHERE [GIDNO] = @OSMDNO AND [Modules] = 'OpenSheet' AND [Version] = @VersionB
+                        ORDER BY [FieldName]", sql))
+                    {
+                        cmd.Parameters.AddWithValue("@OSMDNO", osmdnoString);
+                        cmd.Parameters.AddWithValue("@VersionB", versionB);
+                        using (var r = cmd.ExecuteReader())
+                        {
+                            while (r.Read())
+                            {
+                                rowsB.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                                {
+                                    GIDNO = Convert.ToString(r["GIDNO"]),
+                                    FieldName = Convert.ToString(r["FieldName"]),
+                                    OldValue = r["OldValue"] == DBNull.Value ? null : Convert.ToString(r["OldValue"]),
+                                    NewValue = r["NewValue"] == DBNull.Value ? null : Convert.ToString(r["NewValue"]),
+                                    ChangedBy = Convert.ToString(r["ChangedBy"]),
+                                    ChangedOn = r["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r["ChangedOn"]) : DateTime.MinValue,
+                                    Version = Convert.ToString(r["Version"]),
+                                    Modules = r["Modules"] == DBNull.Value ? null : Convert.ToString(r["Modules"])
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Apply friendly name mapping (same as EditLogOpenSheet)
+            try
+            {
+                var dictCHA = context.categorymasters.Where(c => c.CATETID == 4 && c.DISPSTATUS == 0)
+                    .GroupBy(x => x.CATEID)
+                    .ToDictionary(g => g.Key, g => g.First().CATENAME);
+                
+                var dictCategory = context.categorymasters.Where(c => c.CATETID == 6 && c.DISPSTATUS == 0)
+                    .GroupBy(x => x.CATEID)
+                    .ToDictionary(g => g.Key, g => g.First().CATENAME);
+                
+                var dictUnit = context.unitmasters.Where(u => u.DISPSTATUS == 0)
+                    .GroupBy(x => x.UNITID)
+                    .ToDictionary(g => g.Key, g => g.First().UNITDESC);
+
+                string Map(string field, string raw)
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) return raw;
+                    int ival;
+                    var fieldNameLocal = field;
+                    if (field != null && field.StartsWith("Detail.", StringComparison.OrdinalIgnoreCase))
+                    {
+                        fieldNameLocal = field.Substring(7);
+                    }
+                    switch (fieldNameLocal?.ToUpperInvariant())
+                    {
+                        case "CHAID":
+                            return int.TryParse(raw, out ival) && dictCHA.ContainsKey(ival) ? dictCHA[ival] : raw;
+                        case "OSMLCATEID":
+                        case "LCATEID":
+                            return int.TryParse(raw, out ival) && dictCategory.ContainsKey(ival) ? dictCategory[ival] : raw;
+                        case "OSMUNITID":
+                        case "UNITID":
+                            return int.TryParse(raw, out ival) && dictUnit.ContainsKey(ival) ? dictUnit[ival] : raw;
+                        case "DOTYPE":
+                            return raw == "1" ? "Yes" : raw == "0" ? "No" : raw;
+                        case "SCTYPE":
+                            return raw == "1" ? "Yes" : raw == "0" ? "No" : raw;
+                        case "OSMLDTYPE":
+                            return raw == "1" ? "LCL" : raw == "0" ? "FCL" : raw;
+                        case "OSBILLEDTO":
+                            return raw == "1" ? "IMPORTER" : raw == "0" ? "CHA" : raw;
+                        case "INSPTYPE":
+                            return raw == "1" ? "Yes" : raw == "0" ? "No" : raw;
+                        case "DISPSTATUS":
+                            return raw == "1" ? "CANCELLED" : raw == "0" ? "INBOOKS" : raw;
+                        default:
+                            return raw;
+                    }
+                }
+
+                string Friendly(string field)
+                {
+                    if (string.IsNullOrWhiteSpace(field)) return field;
+                    var f = field.Trim();
+                    if (f.StartsWith("Detail.", StringComparison.OrdinalIgnoreCase))
+                    {
+                        f = f.Substring(7);
+                    }
+                    switch (f.ToUpperInvariant())
+                    {
+                        case "OSMDATE": return "Open Sheet Date";
+                        case "OSMTIME": return "Open Sheet Time";
+                        case "OSMNO": return "Open Sheet No";
+                        case "OSMDNO": return "Open Sheet Display No";
+                        case "CHAID": return "CHA(Tally)";
+                        case "OSMNAME": return "CHA(Licence Name)";
+                        case "OSMCNAME": return "CHA Staff Name";
+                        case "OSMLNAME": return "Open Sheet L Name";
+                        case "OSMIGMNO": return "IGM No";
+                        case "OSMVSLNAME": return "Vessel Name";
+                        case "BOENO": return "BOE No";
+                        case "BOEDATE": return "BOE Date";
+                        case "OSMTYPE": return "Via";
+                        case "DOTYPE": return "DO Liner";
+                        case "DODATE": return "Validity Date";
+                        case "DONO": return "DO No";
+                        case "DOIDATE": return "DO Issue Date";
+                        case "SCTYPE": return "Seal Cut Type";
+                        case "SCDATE": return "Seal Cut Date";
+                        case "SCTIME": return "Seal Cut Time";
+                        case "SCDESC": return "Seal No's";
+                        case "SCREMRKS": return "Remarks";
+                        case "OSMBLNO": return "BL No";
+                        case "OSMBLDATE": return "BL Date";
+                        case "OSMIGMDATE": return "IGM Date";
+                        case "OSMLNO": return "Line No";
+                        case "OSMUNITID": return "Unit";
+                        case "OSMLCATEID": return "Labour";
+                        case "OSMAAMT": return "Assessable Value";
+                        case "OSMWGHT": return "Weight";
+                        case "OSMNOP": return "Nop";
+                        case "OSMTNOC": return "Total Number of Containers";
+                        case "OSMFNOC": return "Full Number of Containers";
+                        case "OSMLDTYPE": return "Load Type";
+                        case "OSBILLEDTO": return "Billed To";
+                        case "OSBILLREFNAME": return "Billing Name";
+                        case "OSMDUTYAMT": return "Duty Amount";
+                        case "OSBCHASTATEID": return "State";
+                        case "OSBBCHASTATEID": return "Billing State Code";
+                        case "OSBCHACATEAID": return "CHA Address type";
+                        case "OSBBCHACATEAID": return "CHA Address type";
+                        case "OSBCHACATEAGSTNO": return "CHA GST No";
+                        case "OSBBCHACATEAGSTNO": return "Billing GST No";
+                        case "OSBCHAADDR1": return "CHA Address 1";
+                        case "OSBCHAADDR2": return "CHA Address 2";
+                        case "OSBCHAADDR3": return "CHA Address 3";
+                        case "OSBCHAADDR4": return "CHA Address 4";
+                        case "OSBBCHAADDR1": return "Billing Address 1";
+                        case "OSBBCHAADDR2": return "Billing Address 2";
+                        case "OSBBCHAADDR3": return "Billing Address 3";
+                        case "OSBBCHAADDR4": return "Billing Address 4";
+                        case "OOCNO": return "OOC No";
+                        case "OOCDATE": return "OOC Date";
+                        case "DISPSTATUS": return "Status";
+                        case "GIDID": return "Gate In Detail ID";
+                        case "GIDATE": return "Gate In Date";
+                        case "LSEALNO": return "Liner Seal No";
+                        case "SSEALNO": return "SANCO Seal No";
+                        case "CSEALNO": return "Custom Seal No";
+                        case "BILLEDID": return "Billed ID";
+                        case "PRDTGID": return "Product Category";
+                        default: return field.StartsWith("Detail.", StringComparison.OrdinalIgnoreCase) ? "Detail." + f : field;
+                    }
+                }
+
+                foreach (var row in rowsA)
+                {
+                    row.OldValue = Map(row.FieldName, row.OldValue);
+                    row.NewValue = Map(row.FieldName, row.NewValue);
+                    row.FieldName = Friendly(row.FieldName);
+                }
+                foreach (var row in rowsB)
+                {
+                    row.OldValue = Map(row.FieldName, row.OldValue);
+                    row.NewValue = Map(row.FieldName, row.NewValue);
+                    row.FieldName = Friendly(row.FieldName);
+                }
+            }
+            catch { /* Best-effort mapping; do not fail page if lookups have issues */ }
+
+            ViewBag.GIDNO = osmid.Value;
+            ViewBag.VersionA = versionA.Trim();
+            ViewBag.VersionB = versionB.Trim();
+            ViewBag.RowsA = rowsA;
+            ViewBag.RowsB = rowsB;
+            ViewBag.Module = "OpenSheet";
+
+            return View("~/Views/ImportGateIn/EditLogGateInCompare.cshtml");
+        }
+
+        private int CalculateNextVersion(string osmdno)
+        {
+            var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+            if (cs == null || string.IsNullOrWhiteSpace(cs.ConnectionString)) return 1;
+            try
+            {
+                using (var sql = new SqlConnection(cs.ConnectionString))
+                using (var cmd = new SqlCommand(@"
+                    SELECT ISNULL(
+                        MAX(TRY_CAST(
+                            SUBSTRING([Version], 2, 
+                                CASE WHEN CHARINDEX('-', [Version]) > 0 
+                                     THEN CHARINDEX('-', [Version]) - 2 
+                                     ELSE LEN([Version]) - 1
+                                END
+                            ) AS INT)
+                        ), 0) + 1
+                    FROM [dbo].[GateInDetailEditLog]
+                    WHERE [GIDNO] = @OSMDNO AND [Modules] = 'OpenSheet'", sql))
+                {
+                    cmd.Parameters.AddWithValue("@OSMDNO", osmdno);
+                    sql.Open();
+                    var obj = cmd.ExecuteScalar();
+                    if (obj != null && obj != DBNull.Value)
+                        return Convert.ToInt32(obj);
+                }
+            }
+            catch { }
+            return 1;
+        }
+
+        private void LogOpenSheetEdits(OpenSheetMaster before, OpenSheetMaster after, string userId, int nextVersion)
+        {
+            if (before == null || after == null) return;
+            var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+            if (cs == null || string.IsNullOrWhiteSpace(cs.ConnectionString)) return;
+
+            // Exclude only truly system/internal fields - MINIMIZE exclusions to capture ALL user-editable fields
+            var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "OSMID",  // Primary key
+                "PRCSDATE", // System timestamp
+                "LMUSRID",  // Audit field
+                "CUSRID",   // Audit field
+                "COMPYID",  // System field
+                "SDPTID"    // System field
+                // Removed exclusions: OSBCHACATEAID, OSBBCHACATEAID, OSBILLREFID, OSMLCATENAME - these should be logged
+            };
+
+            var props = typeof(OpenSheetMaster).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            foreach (var p in props)
+            {
+                if (!p.CanRead) continue;
+                if (p.PropertyType.IsClass && p.PropertyType != typeof(string) && !p.PropertyType.IsValueType)
+                    continue;
+                if (exclude.Contains(p.Name)) continue;
+
+                var ov = p.GetValue(before, null);
+                var nv = p.GetValue(after, null);
+
+                if (BothNull(ov, nv)) continue;
+
+                var type = Nullable.GetUnderlyingType(p.PropertyType) ?? p.PropertyType;
+                bool changed;
+
+                if (type == typeof(decimal) || type == typeof(decimal?))
+                {
+                    var d1 = ToNullableDecimal(ov) ?? 0m;
+                    var d2 = ToNullableDecimal(nv) ?? 0m;
+                    changed = d1 != d2;
+                }
+                else if (type == typeof(double) || type == typeof(float))
+                {
+                    var d1 = Convert.ToDouble(ov ?? 0.0);
+                    var d2 = Convert.ToDouble(nv ?? 0.0);
+                    changed = Math.Abs(d1 - d2) > 1e-9;
+                }
+                else if (type == typeof(int) || type == typeof(int?) || type == typeof(long) || type == typeof(long?) || type == typeof(short) || type == typeof(short?))
+                {
+                    var i1 = ov == null ? (long?)null : Convert.ToInt64(ov);
+                    var i2 = nv == null ? (long?)null : Convert.ToInt64(nv);
+                    if (!i1.HasValue && !i2.HasValue) continue;
+                    var val1 = i1 ?? 0;
+                    var val2 = i2 ?? 0;
+                    changed = val1 != val2;
+                }
+                else if (type == typeof(DateTime) || type == typeof(DateTime?))
+                {
+                    var t1 = (ov as DateTime?) ?? default(DateTime);
+                    var t2 = (nv as DateTime?) ?? default(DateTime);
+                    if (t1 == default(DateTime) && t2 == default(DateTime)) continue;
+                    if (p.Name.Contains("DATE") && !p.Name.Contains("TIME"))
+                    {
+                        changed = t1.Date != t2.Date;
+                    }
+                    else
+                    {
+                        t1 = new DateTime(t1.Year, t1.Month, t1.Day, t1.Hour, t1.Minute, t1.Second);
+                        t2 = new DateTime(t2.Year, t2.Month, t2.Day, t2.Hour, t2.Minute, t2.Second);
+                        changed = t1 != t2;
+                    }
+                }
+                else if (type == typeof(string))
+                {
+                    var s1 = (Convert.ToString(ov) ?? string.Empty).Trim();
+                    var s2 = (Convert.ToString(nv) ?? string.Empty).Trim();
+                    if (string.IsNullOrEmpty(s1) && string.IsNullOrEmpty(s2)) continue;
+                    changed = !string.Equals(s1, s2, StringComparison.Ordinal);
+                }
+                else
+                {
+                    var s1 = FormatVal(ov);
+                    var s2 = FormatVal(nv);
+                    changed = !string.Equals(s1, s2, StringComparison.Ordinal);
+                }
+
+                if (!changed) continue;
+
+                var os = FormatValForLogging(p.Name, ov);
+                var ns = FormatValForLogging(p.Name, nv);
+
+                var versionLabel = $"V{nextVersion}-{after.OSMDNO}";
+                InsertEditLogRow(cs.ConnectionString, after.OSMDNO, p.Name, os, ns, userId, versionLabel, "OpenSheet");
+            }
+            
+            // Manually log OSBCHACATEAID (CHA Address type), OSBBCHACATEAID (Billing Address type), and OSBCHASTATEID (State) with display values
+            try
+            {
+                var versionLabel = $"V{nextVersion}-{after.OSMDNO}";
+                
+                // Log CHA Address type
+                if (after.OSBCHACATEAID.HasValue && after.OSBCHACATEAID.Value > 0)
+                {
+                    var chaAddressType = context.categoryaddressdetails.AsNoTracking()
+                        .Where(c => c.CATEAID == after.OSBCHACATEAID.Value)
+                        .Select(c => c.CATEATYPEDESC)
+                        .FirstOrDefault();
+                    if (!string.IsNullOrEmpty(chaAddressType))
+                    {
+                        var oldChaAddressType = before != null && before.OSBCHACATEAID.HasValue && before.OSBCHACATEAID.Value > 0 ?
+                            (context.categoryaddressdetails.AsNoTracking()
+                                .Where(c => c.CATEAID == before.OSBCHACATEAID.Value)
+                                .Select(c => c.CATEATYPEDESC)
+                                .FirstOrDefault() ?? "") : "";
+                        if (oldChaAddressType != chaAddressType)
+                        {
+                            InsertEditLogRow(cs.ConnectionString, after.OSMDNO, "OSBCHACATEAID", oldChaAddressType, chaAddressType, userId, versionLabel, "OpenSheet");
+                        }
+                    }
+                }
+                
+                // Log Billing Address type
+                if (after.OSBBCHACATEAID.HasValue && after.OSBBCHACATEAID.Value > 0)
+                {
+                    var billingAddressType = context.categoryaddressdetails.AsNoTracking()
+                        .Where(c => c.CATEAID == after.OSBBCHACATEAID.Value)
+                        .Select(c => c.CATEATYPEDESC)
+                        .FirstOrDefault();
+                    if (!string.IsNullOrEmpty(billingAddressType))
+                    {
+                        var oldBillingAddressType = before != null && before.OSBBCHACATEAID.HasValue && before.OSBBCHACATEAID.Value > 0 ?
+                            (context.categoryaddressdetails.AsNoTracking()
+                                .Where(c => c.CATEAID == before.OSBBCHACATEAID.Value)
+                                .Select(c => c.CATEATYPEDESC)
+                                .FirstOrDefault() ?? "") : "";
+                        if (oldBillingAddressType != billingAddressType)
+                        {
+                            InsertEditLogRow(cs.ConnectionString, after.OSMDNO, "OSBBCHACATEAID", oldBillingAddressType, billingAddressType, userId, versionLabel, "OpenSheet");
+                        }
+                    }
+                }
+                
+                // Log State (OSBCHASTATEID)
+                if (after.OSBCHASTATEID > 0)
+                {
+                    var chaState = context.statemasters.AsNoTracking()
+                        .Where(s => s.STATEID == after.OSBCHASTATEID)
+                        .Select(s => s.STATEDESC)
+                        .FirstOrDefault();
+                    if (!string.IsNullOrEmpty(chaState))
+                    {
+                        var oldChaState = before != null && before.OSBCHASTATEID > 0 ?
+                            (context.statemasters.AsNoTracking()
+                                .Where(s => s.STATEID == before.OSBCHASTATEID)
+                                .Select(s => s.STATEDESC)
+                                .FirstOrDefault() ?? "") : "";
+                        if (oldChaState != chaState)
+                        {
+                            InsertEditLogRow(cs.ConnectionString, after.OSMDNO, "OSBCHASTATEID", oldChaState, chaState, userId, versionLabel, "OpenSheet");
+                        }
+                    }
+                }
+                
+                // Log Billing State (OSBBCHASTATEID)
+                if (after.OSBBCHASTATEID > 0)
+                {
+                    var billingState = context.statemasters.AsNoTracking()
+                        .Where(s => s.STATEID == after.OSBBCHASTATEID)
+                        .Select(s => s.STATEDESC)
+                        .FirstOrDefault();
+                    if (!string.IsNullOrEmpty(billingState))
+                    {
+                        var oldBillingState = before != null && before.OSBBCHASTATEID > 0 ?
+                            (context.statemasters.AsNoTracking()
+                                .Where(s => s.STATEID == before.OSBBCHASTATEID)
+                                .Select(s => s.STATEDESC)
+                                .FirstOrDefault() ?? "") : "";
+                        if (oldBillingState != billingState)
+                        {
+                            InsertEditLogRow(cs.ConnectionString, after.OSMDNO, "OSBBCHASTATEID", oldBillingState, billingState, userId, versionLabel, "OpenSheet");
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Failed to log OpenSheet address/state fields: {ex.Message}");
+            }
+        }
+
+        private void LogOpenSheetDetailEdits(OpenSheetDetail before, OpenSheetDetail after, string osmdno, string userId, int nextVersion)
+        {
+            if (after == null) return;
+            var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+            if (cs == null || string.IsNullOrWhiteSpace(cs.ConnectionString)) return;
+
+            // Exclude only truly system/internal fields
+            var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "OSDID",  // Primary key
+                "OSMID",  // Foreign key to master (we use OSMDNO in log)
+                "PRCSDATE", // System timestamp
+                "BILLEDID",  // Link to BillEntryDetail
+                "CUSRID",  // Audit field
+                "LMUSRID"  // Audit field
+            };
+
+            var props = typeof(OpenSheetDetail).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            foreach (var p in props)
+            {
+                if (!p.CanRead) continue;
+                if (p.PropertyType.IsClass && p.PropertyType != typeof(string) && !p.PropertyType.IsValueType)
+                    continue;
+                if (exclude.Contains(p.Name)) continue;
+
+                var ov = before != null ? p.GetValue(before, null) : null;
+                var nv = p.GetValue(after, null);
+
+                if (BothNull(ov, nv)) continue;
+
+                var type = Nullable.GetUnderlyingType(p.PropertyType) ?? p.PropertyType;
+                bool changed;
+
+                if (type == typeof(decimal) || type == typeof(decimal?))
+                {
+                    var d1 = ToNullableDecimal(ov) ?? 0m;
+                    var d2 = ToNullableDecimal(nv) ?? 0m;
+                    changed = d1 != d2;
+                }
+                else if (type == typeof(double) || type == typeof(float))
+                {
+                    var d1 = Convert.ToDouble(ov ?? 0.0);
+                    var d2 = Convert.ToDouble(nv ?? 0.0);
+                    changed = Math.Abs(d1 - d2) > 1e-9;
+                }
+                else if (type == typeof(int) || type == typeof(int?) || type == typeof(long) || type == typeof(long?) || type == typeof(short) || type == typeof(short?))
+                {
+                    var i1 = ov == null ? (long?)null : Convert.ToInt64(ov);
+                    var i2 = nv == null ? (long?)null : Convert.ToInt64(nv);
+                    if (!i1.HasValue && !i2.HasValue) continue;
+                    var val1 = i1 ?? 0;
+                    var val2 = i2 ?? 0;
+                    changed = val1 != val2;
+                }
+                else if (type == typeof(DateTime) || type == typeof(DateTime?))
+                {
+                    var t1 = (ov as DateTime?) ?? default(DateTime);
+                    var t2 = (nv as DateTime?) ?? default(DateTime);
+                    if (t1 == default(DateTime) && t2 == default(DateTime)) continue;
+                    if (p.Name.Contains("DATE") && !p.Name.Contains("TIME"))
+                    {
+                        changed = t1.Date != t2.Date;
+                    }
+                    else
+                    {
+                        t1 = new DateTime(t1.Year, t1.Month, t1.Day, t1.Hour, t1.Minute, t1.Second);
+                        t2 = new DateTime(t2.Year, t2.Month, t2.Day, t2.Hour, t2.Minute, t2.Second);
+                        changed = t1 != t2;
+                    }
+                }
+                else if (type == typeof(string))
+                {
+                    var s1 = (Convert.ToString(ov) ?? string.Empty).Trim();
+                    var s2 = (Convert.ToString(nv) ?? string.Empty).Trim();
+                    if (string.IsNullOrEmpty(s1) && string.IsNullOrEmpty(s2)) continue;
+                    changed = !string.Equals(s1, s2, StringComparison.Ordinal);
+                }
+                else
+                {
+                    var s1 = FormatVal(ov);
+                    var s2 = FormatVal(nv);
+                    changed = !string.Equals(s1, s2, StringComparison.Ordinal);
+                }
+
+                if (!changed) continue;
+
+                // Prefix field name with "Detail." to distinguish from master fields
+                var fieldName = "Detail." + p.Name;
+                var os = FormatValForLoggingDetail(p.Name, ov);
+                var ns = FormatValForLoggingDetail(p.Name, nv);
+
+                var versionLabel = $"V{nextVersion}-{osmdno}";
+                InsertEditLogRow(cs.ConnectionString, osmdno, fieldName, os, ns, userId, versionLabel, "OpenSheet");
+            }
+        }
+
+        private string FormatValForLoggingDetail(string fieldName, object val)
+        {
+            if (val == null) return null;
+            var type = val.GetType();
+            type = Nullable.GetUnderlyingType(type) ?? type;
+
+            if (type == typeof(DateTime) || type == typeof(DateTime?))
+            {
+                var dt = (DateTime)val;
+                if (fieldName.Contains("DATE") && !fieldName.Contains("TIME"))
+                    return dt.ToString("yyyy-MM-dd");
+                return dt.ToString("yyyy-MM-dd HH:mm:ss");
+            }
+            if (type == typeof(decimal) || type == typeof(decimal?))
+                return ((decimal)val).ToString("0.00");
+            if (type == typeof(double) || type == typeof(float))
+                return Convert.ToDouble(val).ToString("0.00");
+            return FormatVal(val);
+        }
+
+        private void EnsureBaselineVersionZero(OpenSheetMaster snapshot, string userId)
+        {
+            try
+            {
+                var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+                if (cs == null || string.IsNullOrWhiteSpace(cs.ConnectionString)) return;
+                if (string.IsNullOrWhiteSpace(snapshot.OSMDNO)) return;
+
+                using (var sql = new SqlConnection(cs.ConnectionString))
+                using (var cmd = new SqlCommand("SELECT COUNT(1) FROM [dbo].[GateInDetailEditLog] WHERE [GIDNO]=@OSMDNO AND [Modules]='OpenSheet' AND (RTRIM(LTRIM([Version]))=@VLower OR RTRIM(LTRIM([Version]))=@VUpper OR RTRIM(LTRIM([Version]))='0' OR RTRIM(LTRIM([Version]))='V0')", sql))
+                {
+                    cmd.Parameters.AddWithValue("@OSMDNO", snapshot.OSMDNO);
+                    var baselineVerLower = "v0-" + snapshot.OSMDNO;
+                    var baselineVerUpper = "V0-" + snapshot.OSMDNO;
+                    cmd.Parameters.AddWithValue("@VLower", baselineVerLower);
+                    cmd.Parameters.AddWithValue("@VUpper", baselineVerUpper);
+                    sql.Open();
+                    var exists = Convert.ToInt32(cmd.ExecuteScalar()) > 0;
+                    if (exists) return;
+                }
+
+                InsertBaselineSnapshot(snapshot, userId, "OpenSheet");
+            }
+            catch { /* Best-effort; do not fail if baseline creation has issues */ }
+        }
+
+        private void InsertBaselineSnapshot(OpenSheetMaster snapshot, string userId, string module)
+        {
+            try
+            {
+                var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
+                if (cs == null || string.IsNullOrWhiteSpace(cs.ConnectionString)) return;
+                if (string.IsNullOrWhiteSpace(snapshot.OSMDNO)) return;
+
+                var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    "OSMID", "PRCSDATE", "LMUSRID", "CUSRID", "COMPYID", "SDPTID",
+                    "OSBCHACATEAID", "OSBBCHACATEAID", "OSBILLREFID", "OSMLCATENAME"
+                };
+
+                var props = typeof(OpenSheetMaster).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+                var versionLabel = $"v0-{snapshot.OSMDNO}";
+
+                foreach (var p in props)
+                {
+                    if (!p.CanRead) continue;
+                    if (p.PropertyType.IsClass && p.PropertyType != typeof(string) && !p.PropertyType.IsValueType)
+                        continue;
+                    if (exclude.Contains(p.Name)) continue;
+
+                    var val = p.GetValue(snapshot, null);
+                    var formatted = FormatValForLogging(p.Name, val);
+                    if (formatted != null)
+                    {
+                        InsertEditLogRow(cs.ConnectionString, snapshot.OSMDNO, p.Name, formatted, formatted, userId, versionLabel, module);
+                    }
+                }
+            }
+            catch { /* Best-effort; do not fail if baseline creation has issues */ }
+        }
+
+        private string FormatValForLogging(string fieldName, object val)
+        {
+            if (val == null) return null;
+            var type = val.GetType();
+            type = Nullable.GetUnderlyingType(type) ?? type;
+
+            if (type == typeof(DateTime) || type == typeof(DateTime?))
+            {
+                var dt = (DateTime)val;
+                if (fieldName.Contains("DATE") && !fieldName.Contains("TIME"))
+                    return dt.ToString("yyyy-MM-dd");
+                return dt.ToString("yyyy-MM-dd HH:mm:ss");
+            }
+            if (type == typeof(decimal) || type == typeof(decimal?))
+                return ((decimal)val).ToString("0.00");
+            if (type == typeof(double) || type == typeof(float))
+                return Convert.ToDouble(val).ToString("0.00");
+            return FormatVal(val);
+        }
+
+        private string FormatVal(object val)
+        {
+            if (val == null) return null;
+            if (val is DateTime dt)
+                return dt.ToString("yyyy-MM-dd HH:mm:ss");
+            if (val is decimal dec)
+                return dec.ToString("0.00");
+            if (val is double dbl)
+                return dbl.ToString("0.00");
+            return Convert.ToString(val);
+        }
+
+        private bool BothNull(object a, object b)
+        {
+            if (a == null && b == null) return true;
+            if (a == DBNull.Value && b == null) return true;
+            if (a == null && b == DBNull.Value) return true;
+            if (a == DBNull.Value && b == DBNull.Value) return true;
+            return false;
+        }
+
+        private decimal? ToNullableDecimal(object val)
+        {
+            if (val == null || val == DBNull.Value) return null;
+            try { return Convert.ToDecimal(val); }
+            catch { return null; }
+        }
+
+        private void InsertEditLogRow(string connectionString, string gidno, string fieldName, string oldValue, string newValue, string changedBy, string version, string modules)
+        {
+            try
+            {
+                using (var sql = new SqlConnection(connectionString))
+                using (var cmd = new SqlCommand(@"
+                    INSERT INTO [dbo].[GateInDetailEditLog] ([GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules])
+                    VALUES (@GIDNO, @FieldName, @OldValue, @NewValue, @ChangedBy, @ChangedOn, @Version, @Modules)", sql))
+                {
+                    cmd.Parameters.AddWithValue("@GIDNO", gidno ?? (object)DBNull.Value);
+                    cmd.Parameters.AddWithValue("@FieldName", fieldName ?? (object)DBNull.Value);
+                    cmd.Parameters.AddWithValue("@OldValue", oldValue ?? (object)DBNull.Value);
+                    cmd.Parameters.AddWithValue("@NewValue", newValue ?? (object)DBNull.Value);
+                    cmd.Parameters.AddWithValue("@ChangedBy", changedBy ?? (object)DBNull.Value);
+                    cmd.Parameters.AddWithValue("@ChangedOn", DateTime.Now);
+                    cmd.Parameters.AddWithValue("@Version", version ?? (object)DBNull.Value);
+                    cmd.Parameters.AddWithValue("@Modules", modules ?? (object)DBNull.Value);
+                    sql.Open();
+                    cmd.ExecuteNonQuery();
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"InsertEditLogRow failed: {ex.Message}");
+            }
         }
 
     }//---End of Class
