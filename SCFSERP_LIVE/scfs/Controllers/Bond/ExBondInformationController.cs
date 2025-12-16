@@ -259,18 +259,19 @@ namespace scfs.Controllers.Bond
                                 trans.Commit();
                             }
 
-                            // Log changes after successful save
+                            // Log changes after successful save - use tab directly since it has the updated values after SaveChanges
                             if (before != null)
                             {
                                 try
                                 {
-                                    var after = context.exbondinfodtls.AsNoTracking().FirstOrDefault(x => x.EBNDID == tab.EBNDID);
-                                    if (after != null)
-                                    {
-                                        LogExBondEdits(before, after, Session["CUSRID"]?.ToString() ?? "");
-                                    }
+                                    System.Diagnostics.Debug.WriteLine($"EXBOND INFORMATION SAVE: EBNDID={tab.EBNDID}, EBNDDNO={tab.EBNDDNO}, calling LogExBondEdits");
+                                    LogExBondEdits(before, tab, Session["CUSRID"]?.ToString() ?? "");
+                                    System.Diagnostics.Debug.WriteLine($"LogExBondEdits completed for EBNDID={tab.EBNDID}");
                                 }
-                                catch { /* ignore logging errors */ }
+                                catch (Exception ex)
+                                {
+                                    System.Diagnostics.Debug.WriteLine($"ExBond Information edit logging failed: {ex.Message}");
+                                }
                             }
                         }
 
@@ -498,9 +499,24 @@ namespace scfs.Controllers.Bond
         #region Edit Logging Methods
         private void LogExBondEdits(Ex_BondMaster before, Ex_BondMaster after, string userId)
         {
-            if (before == null || after == null) return;
+            if (before == null || after == null)
+            {
+                System.Diagnostics.Debug.WriteLine($"LogExBondEdits: before={before != null}, after={after != null}");
+                return;
+            }
             var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
-            if (cs == null || string.IsNullOrWhiteSpace(cs.ConnectionString)) return;
+            if (cs == null || string.IsNullOrWhiteSpace(cs.ConnectionString))
+            {
+                System.Diagnostics.Debug.WriteLine("LogExBondEdits: No SCFSERP_EditLog connection string found");
+                return;
+            }
+            
+            var gidno = after.EBNDDNO ?? after.EBNDID.ToString();
+            if (string.IsNullOrWhiteSpace(gidno))
+            {
+                System.Diagnostics.Debug.WriteLine($"LogExBondEdits: EBNDDNO is null or empty for EBNDID={after.EBNDID}");
+                return;
+            }
 
             // Exclude system or noisy fields
             var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -607,15 +623,16 @@ namespace scfs.Controllers.Bond
                 var os = FormatValForLogging(p.Name, ov) ?? "";
                 var ns = FormatValForLogging(p.Name, nv) ?? "";
 
-                var gidno = after.EBNDDNO ?? after.EBNDID.ToString();
                 var versionLabel = $"V{nextVersion}-{gidno}";
+                System.Diagnostics.Debug.WriteLine($"LogExBondEdits: Logging change - Field={p.Name}, Old={os}, New={ns}, Version={versionLabel}");
                 InsertEditLogRow(cs.ConnectionString, gidno, p.Name, os, ns, userId, versionLabel, "ExBondGateIn");
             }
+            
+            System.Diagnostics.Debug.WriteLine($"LogExBondEdits: Completed property loop for EBNDDNO={gidno}, Version={nextVersion}");
             
             // Manually log fields that are excluded but need to be displayed
             try
             {
-                var gidno = after.EBNDDNO ?? after.EBNDID.ToString();
                 var versionLabel = $"V{nextVersion}-{gidno}";
                 
                 // Log CHA Name
@@ -849,10 +866,14 @@ namespace scfs.Controllers.Bond
                         cmd.Parameters.AddWithValue("@Version", (object)versionLabel ?? DBNull.Value);
                         cmd.Parameters.AddWithValue("@Modules", modules ?? string.Empty);
                         cmd.ExecuteNonQuery();
+                        System.Diagnostics.Debug.WriteLine($"InsertEditLogRow: Successfully inserted log for GIDNO={gidno}, Field={fieldName}, Version={versionLabel}");
                     }
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"InsertEditLogRow: Failed to insert log - GIDNO={gidno}, Field={fieldName}, Error={ex.Message}");
+            }
         }
 
         private void EnsureBaselineVersionZero(Ex_BondMaster snapshot, string userId)
