@@ -1069,12 +1069,39 @@ namespace scfs_erp.Controllers.Export
 
                     if (gidid != 0)//-----------Insert (OR) Update Mode CheckPoint
                     {
+                        // Capture before state for edit logging
+                        GateInDetail before = null;
+                        try
+                        {
+                            before = context.gateindetails.AsNoTracking().FirstOrDefault(x => x.GIDID == gidid);
+                            if (before != null)
+                            {
+                                EnsureBaselineVersionZero(before, Session["CUSRID"]?.ToString() ?? "");
+                            }
+                        }
+                        catch { /* ignore if baseline creation fails */ }
+                        
                         //using (var trans = context.Database.BeginTransaction())
                         //{
 
                         context.Entry(tab).Entity.NGIDID = tab.GIDID + 1;
                         context.Entry(tab).State = System.Data.Entity.EntityState.Modified;
                         context.SaveChanges();
+                        
+                        // Log changes after successful save
+                        if (before != null)
+                        {
+                            try
+                            {
+                                var after = context.gateindetails.AsNoTracking().FirstOrDefault(x => x.GIDID == gidid);
+                                if (after != null)
+                                {
+                                    LogGateInEdits(before, after, Session["CUSRID"]?.ToString() ?? "");
+                                }
+                            }
+                            catch { /* ignore logging errors */ }
+                        }
+                        
                         //    trans.Commit();
                         //}
                     }
@@ -1092,6 +1119,14 @@ namespace scfs_erp.Controllers.Export
                         context.Entry(tab).Entity.NGIDID = tab.GIDID + 1;
                         context.Entry(tab).State = System.Data.Entity.EntityState.Modified;
                         context.SaveChanges();
+                        
+                        // Create baseline for new record
+                        try
+                        {
+                            EnsureBaselineVersionZero(tab, Session["CUSRID"]?.ToString() ?? "");
+                        }
+                        catch { /* ignore baseline creation errors */ }
+                        
                         //-----------------Second record-----------------------------------
 
                         if (Convert.ToInt32(myfrm.Get("GPSTYPE")) == 4 || Convert.ToInt32(myfrm.Get("GPSTYPE")) == 5)
@@ -1182,6 +1217,13 @@ namespace scfs_erp.Controllers.Export
 
                             context.gateindetails.Add(tab);
                             context.SaveChanges();
+                            
+                            // Create baseline for second new record
+                            try
+                            {
+                                EnsureBaselineVersionZero(tab, Session["CUSRID"]?.ToString() ?? "");
+                            }
+                            catch { /* ignore baseline creation errors */ }
 
                         }
 
