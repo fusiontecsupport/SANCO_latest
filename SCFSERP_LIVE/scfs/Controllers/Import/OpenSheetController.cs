@@ -514,19 +514,34 @@ namespace scfs_erp.Controllers
         public ActionResult oocsavedata(FormCollection tab)
         {
             string status = "";
+            int osmid = Convert.ToInt32(tab["OSMID"]);
+            
+            // Load BEFORE state
+            var before = context.opensheetmasters.AsNoTracking().FirstOrDefault(x => x.OSMID == osmid);
+            
             using (var trans = context.Database.BeginTransaction())
             {
                 try
                 {
-                    string OSMID = Convert.ToString(tab["OSMID"]);
                     string OOCNO = Convert.ToString(tab["OOCNO"]);
                     string OOCDATE = Convert.ToString(tab["OOCDATE"]);
 
-                    string upquery = " UPDATE OPENSHEETMASTER SET OOCNO='" + OOCNO + "', OOCDATE = '" + Convert.ToDateTime(OOCDATE).ToString("yyyy-MM-dd") + "'  WHERE OSMID = " + Convert.ToInt32(OSMID) + "";
+                    string upquery = " UPDATE OPENSHEETMASTER SET OOCNO='" + OOCNO + "', OOCDATE = '" + Convert.ToDateTime(OOCDATE).ToString("yyyy-MM-dd") + "'  WHERE OSMID = " + Convert.ToInt32(osmid) + "";
                     context.Database.ExecuteSqlCommand(upquery);
 
                     status = "saved";
                     trans.Commit();
+                    
+                    // Load AFTER state and log changes
+                    if (before != null)
+                    {
+                        var after = context.opensheetmasters.AsNoTracking().FirstOrDefault(x => x.OSMID == osmid);
+                        if (after != null)
+                        {
+                            int nextVersion = CalculateNextVersion(after.OSMDNO);
+                            LogOpenSheetEdits(before, after, Session["CUSRID"].ToString(), nextVersion);
+                        }
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -580,19 +595,33 @@ namespace scfs_erp.Controllers
         public ActionResult dovdsavedata(FormCollection tab)
         {
             string status = "";
+            int osmid = Convert.ToInt32(tab["OSMID"]);
+            
+            // Load BEFORE state
+            var before = context.opensheetmasters.AsNoTracking().FirstOrDefault(x => x.OSMID == osmid);
+            
             using (var trans = context.Database.BeginTransaction())
             {
                 try
                 {
-                    string OSMID = Convert.ToString(tab["OSMID"]);
-                    
                     string DODATE = Convert.ToString(tab["DODATE"]);
 
-                    string upquery = " UPDATE OPENSHEETMASTER SET DODATE = '" + Convert.ToDateTime(DODATE).ToString("yyyy-MM-dd") + "'  WHERE OSMID = " + Convert.ToInt32(OSMID) + "";
+                    string upquery = " UPDATE OPENSHEETMASTER SET DODATE = '" + Convert.ToDateTime(DODATE).ToString("yyyy-MM-dd") + "'  WHERE OSMID = " + Convert.ToInt32(osmid) + "";
                     context.Database.ExecuteSqlCommand(upquery);
 
                     status = "saved";
                     trans.Commit();
+                    
+                    // Load AFTER state and log changes
+                    if (before != null)
+                    {
+                        var after = context.opensheetmasters.AsNoTracking().FirstOrDefault(x => x.OSMID == osmid);
+                        if (after != null)
+                        {
+                            int nextVersion = CalculateNextVersion(after.OSMDNO);
+                            LogOpenSheetEdits(before, after, Session["CUSRID"].ToString(), nextVersion);
+                        }
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -812,7 +841,9 @@ namespace scfs_erp.Controllers
             //-------Getting Primarykey field--------
             Int32 OSMID = Convert.ToInt32(F_Form["masterdata[0].OSMID"]);
 
-
+            // Get OSMDNO for logging
+            var master = context.opensheetmasters.AsNoTracking().FirstOrDefault(x => x.OSMID == OSMID);
+            string osmdno = master != null ? master.OSMDNO : OSMID.ToString();
 
             //-----End
 
@@ -833,9 +864,14 @@ namespace scfs_erp.Controllers
 
 
                 var OSDID_ = Convert.ToInt32(OSDID[count]);
+                
+                // Load BEFORE state
+                OpenSheetDetail beforeDetail = null;
                 if (OSDID_ != 0)
                 {
                     opensheetdetail = context.opensheetdetails.Find(OSDID_);
+                    beforeDetail = context.opensheetdetails.AsNoTracking().FirstOrDefault(x => x.OSDID == OSDID_);
+                    
                     //----------OpenSheet Detail -----------------//
                     opensheetdetail.OSMID = Convert.ToInt32(F_Form["masterdata[0].OSMID"]);
                     opensheetdetail.GIDID = Convert.ToInt32(F_GIDID[count]);
@@ -863,6 +899,17 @@ namespace scfs_erp.Controllers
                     context.Entry(opensheetdetail).State = System.Data.Entity.EntityState.Modified;
                     context.SaveChanges();
 
+                    // Log detail changes after save
+                    if (beforeDetail != null)
+                    {
+                        var afterDetail = context.opensheetdetails.AsNoTracking().FirstOrDefault(x => x.OSDID == OSDID_);
+                        if (afterDetail != null)
+                        {
+                            int nextVersion = CalculateNextVersion(osmdno);
+                            LogOpenSheetDetailEdits(beforeDetail, afterDetail, osmdno, Session["CUSRID"].ToString(), nextVersion);
+                        }
+                    }
+
                     string osuquery = "EXEC sp_opensheet_seal_history_update @compyid = " + Convert.ToInt32(Session["compyid"]) + ",";
                     osuquery += " @OSMID = " + Convert.ToInt32(opensheetdetail.OSMID) + ",";
                     osuquery += " @OSDID = " + Convert.ToInt32(opensheetdetail.OSDID) + ",";
@@ -880,12 +927,16 @@ namespace scfs_erp.Controllers
         public ActionResult tchasavedata(FormCollection tab)
         {
             string status = "";
+            int osmid = Convert.ToInt32(tab["OSMID"]);
+            
+            // Load BEFORE state
+            var before = context.opensheetmasters.AsNoTracking().FirstOrDefault(x => x.OSMID == osmid);
+            
             using (var trans = context.Database.BeginTransaction())
             {
                 try
                 {
                     string TRANMID = Convert.ToString(tab["TRANMID"]);
-                    string OSMID = Convert.ToString(tab["OSMID"]);
                     string OSMNAME = Convert.ToString(tab["OSMNAME"]);
                     string CHAID = Convert.ToString(tab["CHAID"]);
 
@@ -897,7 +948,7 @@ namespace scfs_erp.Controllers
                     string OSBCHAADDR3 = Convert.ToString(tab["OSBBCHAADDR3"]);
                     string OSBCHAADDR4 = Convert.ToString(tab["OSBBCHAADDR4"]);
 
-                    var sq = context.Database.SqlQuery<VW_TALLYCHANAME_UPDATE_VIEW_ASSGN>(" SELECT *FROM  VW_TALLYCHANAME_UPDATE_VIEW_ASSGN  WHERE OSMID = " + Convert.ToInt32(OSMID) + "  ").ToList();
+                    var sq = context.Database.SqlQuery<VW_TALLYCHANAME_UPDATE_VIEW_ASSGN>(" SELECT *FROM  VW_TALLYCHANAME_UPDATE_VIEW_ASSGN  WHERE OSMID = " + Convert.ToInt32(osmid) + "  ").ToList();
 
                     if (sq.Count > 0)
                     {
@@ -905,9 +956,6 @@ namespace scfs_erp.Controllers
                     }
                     else
                     {
-
-                        int osmid = 0;
-                        osmid = Convert.ToInt32(OSMID);
                         if (osmid > 0)
                         {
                             string osuquery = " UPDATE OPENSHEETMASTER SET OSMNAME = '" + Convert.ToString(OSMNAME) + "',";
@@ -919,10 +967,19 @@ namespace scfs_erp.Controllers
                             context.Database.ExecuteSqlCommand(osuquery);
                         }
                         status = "saved";
-
-                        
                     }
                     trans.Commit();
+                    
+                    // Load AFTER state and log changes
+                    if (before != null && status == "saved")
+                    {
+                        var after = context.opensheetmasters.AsNoTracking().FirstOrDefault(x => x.OSMID == osmid);
+                        if (after != null)
+                        {
+                            int nextVersion = CalculateNextVersion(after.OSMDNO);
+                            LogOpenSheetEdits(before, after, Session["CUSRID"].ToString(), nextVersion);
+                        }
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -938,20 +995,35 @@ namespace scfs_erp.Controllers
         public ActionResult boenosavedata(FormCollection tab)
         {
             string status = "";
+            int osmid = Convert.ToInt32(tab["OSMID"]);
+            
+            // Load BEFORE state
+            var before = context.opensheetmasters.AsNoTracking().FirstOrDefault(x => x.OSMID == osmid);
+            
             using (var trans = context.Database.BeginTransaction())
             {
                 try
                 {
-                    string OSMID = Convert.ToString(tab["OSMID"]);
                     string BOENO = Convert.ToString(tab["BOENO"]);
                     string BOEDATE = Convert.ToString(tab["BOEDATE"]);
 
                     //string upquery = " exec SP_UPDATE_OSBETRAN_BOENO @OSMID = " + Convert.ToInt32(OSMID) + ", @OSBOENO = '" + Convert.ToString(BOENO) + "'" ;
-                    string upquery = " exec SP_UPDATE_OSBETRAN_BOENO_N01 @OSMID = " + Convert.ToInt32(OSMID) + ", @OSBOENO = '" + Convert.ToString(BOENO) + "', @OSBOEDATE = '" + Convert.ToDateTime(BOEDATE).Date.ToString("dd-MMM-yyyy") + "'";
+                    string upquery = " exec SP_UPDATE_OSBETRAN_BOENO_N01 @OSMID = " + Convert.ToInt32(osmid) + ", @OSBOENO = '" + Convert.ToString(BOENO) + "', @OSBOEDATE = '" + Convert.ToDateTime(BOEDATE).Date.ToString("dd-MMM-yyyy") + "'";
                     context.Database.ExecuteSqlCommand(upquery);
 
                     status = "saved";                    
                     trans.Commit();
+                    
+                    // Load AFTER state and log changes
+                    if (before != null)
+                    {
+                        var after = context.opensheetmasters.AsNoTracking().FirstOrDefault(x => x.OSMID == osmid);
+                        if (after != null)
+                        {
+                            int nextVersion = CalculateNextVersion(after.OSMDNO);
+                            LogOpenSheetEdits(before, after, Session["CUSRID"].ToString(), nextVersion);
+                        }
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -967,18 +1039,33 @@ namespace scfs_erp.Controllers
         public ActionResult blnosavedata(FormCollection tab)
         {
             string status = "";
+            int osmid = Convert.ToInt32(tab["OSMID"]);
+            
+            // Load BEFORE state
+            var before = context.opensheetmasters.AsNoTracking().FirstOrDefault(x => x.OSMID == osmid);
+            
             using (var trans = context.Database.BeginTransaction())
             {
                 try
                 {
-                    string OSMID = Convert.ToString(tab["OSMID"]);
                     string BLNO = Convert.ToString(tab["BLNO"]);
 
-                    string upquery = " exec SP_UPDATE_OS_BL_TRAN_BLNO @OSMID = " + Convert.ToInt32(OSMID) + ", @OSBLNO = '" + Convert.ToString(BLNO) + " '";
+                    string upquery = " exec SP_UPDATE_OS_BL_TRAN_BLNO @OSMID = " + Convert.ToInt32(osmid) + ", @OSBLNO = '" + Convert.ToString(BLNO) + " '";
                     context.Database.ExecuteSqlCommand(upquery);
 
                     status = "saved";
                     trans.Commit();
+                    
+                    // Load AFTER state and log changes
+                    if (before != null)
+                    {
+                        var after = context.opensheetmasters.AsNoTracking().FirstOrDefault(x => x.OSMID == osmid);
+                        if (after != null)
+                        {
+                            int nextVersion = CalculateNextVersion(after.OSMDNO);
+                            LogOpenSheetEdits(before, after, Session["CUSRID"].ToString(), nextVersion);
+                        }
+                    }
                 }
                 catch (Exception ex)
                 {
