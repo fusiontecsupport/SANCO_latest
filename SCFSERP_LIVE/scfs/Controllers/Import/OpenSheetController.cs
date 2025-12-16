@@ -1138,8 +1138,33 @@ namespace scfs_erp.Controllers
             opensheetmaster.OSMLDTYPE = Convert.ToInt16(F_Form["OSMLDTYPE"]);
             if (opensheetmaster.SCTYPE == 1)
             {
-                opensheetmaster.SCDATE = Convert.ToDateTime(F_Form["masterdata[0].SCDATE"]).Date;
-                opensheetmaster.SCTIME = Convert.ToDateTime(F_Form["masterdata[0].SCDATE"]);
+                string scdateStr = Convert.ToString(F_Form["masterdata[0].SCDATE"]);
+                if (!string.IsNullOrWhiteSpace(scdateStr))
+                {
+                    try
+                    {
+                        opensheetmaster.SCDATE = Convert.ToDateTime(scdateStr).Date;
+                        opensheetmaster.SCTIME = Convert.ToDateTime(scdateStr);
+                    }
+                    catch
+                    {
+                        // If conversion fails, set to current date/time
+                        opensheetmaster.SCDATE = DateTime.Now.Date;
+                        opensheetmaster.SCTIME = DateTime.Now;
+                    }
+                }
+                else
+                {
+                    // If SCDATE is empty, set to current date/time
+                    opensheetmaster.SCDATE = DateTime.Now.Date;
+                    opensheetmaster.SCTIME = DateTime.Now;
+                }
+            }
+            else
+            {
+                // If SCTYPE is not 1, set SCDATE and SCTIME to null or default
+                opensheetmaster.SCDATE = null;
+                opensheetmaster.SCTIME = null;
             }
             opensheetmaster.SCDESC = Convert.ToString(F_Form["masterdata[0].SCDESC"]);
             opensheetmaster.SCREMRKS = Convert.ToString(F_Form["masterdata[0].SCREMRKS"]);
@@ -1275,6 +1300,9 @@ namespace scfs_erp.Controllers
 
             //-------End of Bill Entry Master ----------------
 
+            // Calculate version once before any logging to ensure master and detail edits use the same version
+            int nextVersion = 1;
+
             if (OSMID == 0)
             {               
                 opensheetmaster.OSMNO = Convert.ToInt32(Autonumber.autonum("opensheetmaster", "OSMNO", "OSMNO<>0 and compyid=" + Convert.ToInt32(Session["compyid"]) + "").ToString());
@@ -1283,6 +1311,9 @@ namespace scfs_erp.Controllers
                 opensheetmaster.OSMDNO = prfx.ToString();
                 context.opensheetmasters.Add(opensheetmaster);
                 context.SaveChanges();
+                
+                // Calculate version for new record (after OSMDNO is set)
+                nextVersion = CalculateNextVersion(opensheetmaster.OSMDNO);
                 
                 // Create baseline for new record
                 try
@@ -1300,15 +1331,26 @@ namespace scfs_erp.Controllers
                 context.Entry(opensheetmaster).State = System.Data.Entity.EntityState.Modified;
                 context.SaveChanges();
                 
-                // Log changes after successful save - use opensheetmaster directly since it has the updated values after SaveChanges
+                // Calculate version for existing record
+                nextVersion = CalculateNextVersion(opensheetmaster.OSMDNO);
+                
+                // Log changes after successful save - reload after state from database to ensure accurate comparison
                 if (before != null)
                 {
                     try
                     {
                         System.Diagnostics.Debug.WriteLine($"OpenSheet SAVE: OSMID={opensheetmaster.OSMID}, OSMDNO={opensheetmaster.OSMDNO}, calling LogOpenSheetEdits");
-                        int nextVersion = CalculateNextVersion(opensheetmaster.OSMDNO);
-                        LogOpenSheetEdits(before, opensheetmaster, userId, nextVersion);
-                        System.Diagnostics.Debug.WriteLine($"LogOpenSheetEdits completed for OSMID={opensheetmaster.OSMID}");
+                        // Reload after state from database to ensure we have the actual saved values
+                        var after = context.opensheetmasters.AsNoTracking().FirstOrDefault(x => x.OSMID == opensheetmaster.OSMID);
+                        if (after != null)
+                        {
+                            LogOpenSheetEdits(before, after, userId, nextVersion);
+                            System.Diagnostics.Debug.WriteLine($"LogOpenSheetEdits completed for OSMID={opensheetmaster.OSMID}");
+                        }
+                        else
+                        {
+                            System.Diagnostics.Debug.WriteLine($"OpenSheet SAVE: after state not found for OSMID={opensheetmaster.OSMID}");
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -1336,9 +1378,6 @@ namespace scfs_erp.Controllers
                     context.SaveChanges();
                 }
             }
-
-            // Calculate version once before any logging to ensure master and detail edits use the same version
-            int nextVersion = CalculateNextVersion(opensheetmaster.OSMDNO);
 
             //--------------------Bill Entry Detail and Open Sheet Detail---------------------------
             string[] OSDID = F_Form.GetValues("OSDID");
@@ -2124,7 +2163,8 @@ namespace scfs_erp.Controllers
                         var openSheetRecord = context.opensheetmasters.AsNoTracking().FirstOrDefault(x => x.OSMID == osmid.Value);
                         if (openSheetRecord != null && !string.IsNullOrEmpty(openSheetRecord.OSMDNO))
                         {
-                            query += " AND [GIDNO] = @OSMDNO";
+                            // Handle both string and integer GIDNO values in the log table
+                            query += " AND (CAST([GIDNO] AS NVARCHAR(50)) = @OSMDNO_STR OR CAST([GIDNO] AS INT) = @OSMID)";
                         }
                         else
                         {
@@ -2153,7 +2193,8 @@ namespace scfs_erp.Controllers
                             var openSheetRecord = context.opensheetmasters.AsNoTracking().FirstOrDefault(x => x.OSMID == osmid.Value);
                             if (openSheetRecord != null && !string.IsNullOrEmpty(openSheetRecord.OSMDNO))
                             {
-                                cmd.Parameters.AddWithValue("@OSMDNO", openSheetRecord.OSMDNO);
+                                cmd.Parameters.AddWithValue("@OSMDNO_STR", openSheetRecord.OSMDNO);
+                                cmd.Parameters.AddWithValue("@OSMID", osmid.Value);
                             }
                             else
                             {
@@ -2640,9 +2681,19 @@ namespace scfs_erp.Controllers
 
         private void LogOpenSheetEdits(OpenSheetMaster before, OpenSheetMaster after, string userId, int nextVersion)
         {
-            if (before == null || after == null) return;
+            if (before == null || after == null)
+            {
+                System.Diagnostics.Debug.WriteLine($"LogOpenSheetEdits: before={before == null}, after={after == null}");
+                return;
+            }
             var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
-            if (cs == null || string.IsNullOrWhiteSpace(cs.ConnectionString)) return;
+            if (cs == null || string.IsNullOrWhiteSpace(cs.ConnectionString))
+            {
+                System.Diagnostics.Debug.WriteLine($"LogOpenSheetEdits: Connection string is null or empty");
+                return;
+            }
+            
+            System.Diagnostics.Debug.WriteLine($"LogOpenSheetEdits: Starting for OSMDNO={after.OSMDNO}, nextVersion={nextVersion}, userId={userId}");
 
             // Exclude only truly system/internal fields - MINIMIZE exclusions to capture ALL user-editable fields
             var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -2657,6 +2708,7 @@ namespace scfs_erp.Controllers
             };
 
             var props = typeof(OpenSheetMaster).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            int changeCount = 0;
             foreach (var p in props)
             {
                 if (!p.CanRead) continue;
@@ -2729,8 +2781,20 @@ namespace scfs_erp.Controllers
                 var ns = FormatValForLogging(p.Name, nv);
 
                 var versionLabel = $"V{nextVersion}-{after.OSMDNO}";
-                InsertEditLogRow(cs.ConnectionString, after.OSMDNO, p.Name, os, ns, userId, versionLabel, "OpenSheet");
+                try
+                {
+                    System.Diagnostics.Debug.WriteLine($"OpenSheet LogOpenSheetEdits: Logging change for field {p.Name}, OldValue={os}, NewValue={ns}, Version={versionLabel}");
+                    InsertEditLogRow(cs.ConnectionString, after.OSMDNO, p.Name, os, ns, userId, versionLabel, "OpenSheet");
+                    changeCount++;
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"OpenSheet InsertEditLogRow failed for field {p.Name}: {ex.Message}");
+                    System.Diagnostics.Debug.WriteLine($"Stack trace: {ex.StackTrace}");
+                }
             }
+            
+            System.Diagnostics.Debug.WriteLine($"OpenSheet LogOpenSheetEdits: Completed logging for OSMDNO={after.OSMDNO}, Version={nextVersion}, Total changes logged={changeCount}");
             
             // Manually log OSBCHACATEAID (CHA Address type), OSBBCHACATEAID (Billing Address type), and OSBCHASTATEID (State) with display values
             try
