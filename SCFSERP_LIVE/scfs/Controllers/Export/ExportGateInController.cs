@@ -1695,6 +1695,7 @@ namespace scfs_erp.Controllers.Export
             versionA = (versionA ?? string.Empty).Trim();
             versionB = (versionB ?? string.Empty).Trim();
             
+            // Get GIDNO from database - this preserves the exact format (leading zeros, etc.)
             string gidnoString = gidid.Value.ToString();
             try
             {
@@ -1705,6 +1706,22 @@ namespace scfs_erp.Controllers.Export
                 }
             }
             catch { /* fallback to gidid.Value.ToString() */ }
+
+            // Build list of possible GIDNO formats to try (with and without leading zeros)
+            var gidnoFormats = new List<string> { gidnoString };
+            if (gidid.HasValue)
+            {
+                var gididStr = gidid.Value.ToString();
+                var paddedGidid = gidid.Value.ToString("D5"); // Pad to 5 digits with leading zeros
+                if (paddedGidid != gididStr && paddedGidid != gidnoString)
+                {
+                    gidnoFormats.Add(paddedGidid);
+                }
+                if (gididStr != gidnoString)
+                {
+                    gidnoFormats.Add(gididStr);
+                }
+            }
 
             var baseLabel = "v0-" + gidnoString;
             if (string.Equals(versionA, "0", StringComparison.OrdinalIgnoreCase) || string.Equals(versionA, "V0", StringComparison.OrdinalIgnoreCase) || string.Equals(versionA, "v0", StringComparison.OrdinalIgnoreCase))
@@ -1717,52 +1734,106 @@ namespace scfs_erp.Controllers.Export
             var b = new List<scfs_erp.Models.GateInDetailEditLogRow>();
             if (cs != null && !string.IsNullOrWhiteSpace(cs.ConnectionString))
             {
+                // First, try to find what GIDNO format is actually in the database
+                string actualGidno = null;
                 using (var sql = new SqlConnection(cs.ConnectionString))
-                using (var cmd = new SqlCommand(@"SELECT [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
-                                                FROM [dbo].[GateInDetailEditLog]
-                                                WHERE [GIDNO]=@GIDNO AND [Modules]='ExportGateIn' AND RTRIM(LTRIM([Version]))=@V", sql))
                 {
-                    cmd.Parameters.Add("@GIDNO", System.Data.SqlDbType.NVarChar, 50);
-                    cmd.Parameters.Add("@V", System.Data.SqlDbType.NVarChar, 100);
-
                     sql.Open();
-                    cmd.Parameters["@GIDNO"].Value = gidnoString;
-                    cmd.Parameters["@V"].Value = versionA.Trim();
-                    using (var r = cmd.ExecuteReader())
+                    // Query to find any GIDNO for this gidid in ExportGateIn module
+                    // Try each format until we find one
+                    foreach (var gidnoFormat in gidnoFormats.Distinct())
                     {
-                        while (r.Read())
+                        using (var cmdFind = new SqlCommand(@"SELECT DISTINCT TOP 1 [GIDNO]
+                                                             FROM [dbo].[GateInDetailEditLog]
+                                                             WHERE [Modules] = 'ExportGateIn'
+                                                               AND (CAST([GIDNO] AS NVARCHAR(50)) = @GIDNO OR [GIDNO] = @GIDNO)", sql))
                         {
-                            a.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                            cmdFind.Parameters.AddWithValue("@GIDNO", gidnoFormat);
+                            using (var r = cmdFind.ExecuteReader())
                             {
-                                GIDNO = gidnoString,
-                                FieldName = Convert.ToString(r["FieldName"]),
-                                OldValue = r["OldValue"] == DBNull.Value ? null : Convert.ToString(r["OldValue"]),
-                                NewValue = r["NewValue"] == DBNull.Value ? null : Convert.ToString(r["NewValue"]),
-                                ChangedBy = Convert.ToString(r["ChangedBy"]),
-                                ChangedOn = r["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r["ChangedOn"]) : DateTime.MinValue,
-                                Version = versionA,
-                                Modules = Convert.ToString(r["Modules"])
-                            });
+                                if (r.Read())
+                                {
+                                    actualGidno = Convert.ToString(r["GIDNO"]);
+                                    break;
+                                }
+                            }
                         }
                     }
+                }
 
-                    cmd.Parameters["@V"].Value = versionB.Trim();
-                    using (var r2 = cmd.ExecuteReader())
+                // Use the actual GIDNO from database if found, otherwise try all formats
+                var gidnosToTry = actualGidno != null ? new List<string> { actualGidno } : gidnoFormats.Distinct().ToList();
+
+                // Try each GIDNO format until we find data
+                foreach (var gidnoToTry in gidnosToTry)
+                {
+                    using (var sql = new SqlConnection(cs.ConnectionString))
                     {
-                        while (r2.Read())
+                        sql.Open();
+                        
+                        // Query for version A - try both exact and case-insensitive matching
+                        using (var cmdA = new SqlCommand(@"SELECT [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
+                                                        FROM [dbo].[GateInDetailEditLog]
+                                                        WHERE [Modules] = 'ExportGateIn'
+                                                          AND (CAST([GIDNO] AS NVARCHAR(50)) = @GIDNO OR [GIDNO] = @GIDNO)
+                                                          AND (RTRIM(LTRIM([Version])) = @V OR LOWER(RTRIM(LTRIM([Version]))) = LOWER(@V))", sql))
                         {
-                            b.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                            cmdA.Parameters.AddWithValue("@GIDNO", gidnoToTry);
+                            cmdA.Parameters.AddWithValue("@V", versionA.Trim());
+                            
+                            using (var r = cmdA.ExecuteReader())
                             {
-                                GIDNO = gidnoString,
-                                FieldName = Convert.ToString(r2["FieldName"]),
-                                OldValue = r2["OldValue"] == DBNull.Value ? null : Convert.ToString(r2["OldValue"]),
-                                NewValue = r2["NewValue"] == DBNull.Value ? null : Convert.ToString(r2["NewValue"]),
-                                ChangedBy = Convert.ToString(r2["ChangedBy"]),
-                                ChangedOn = r2["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r2["ChangedOn"]) : DateTime.MinValue,
-                                Version = versionB,
-                                Modules = Convert.ToString(r2["Modules"])
-                            });
+                                while (r.Read())
+                                {
+                                    a.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                                    {
+                                        GIDNO = Convert.ToString(r["GIDNO"]),
+                                        FieldName = Convert.ToString(r["FieldName"]),
+                                        OldValue = r["OldValue"] == DBNull.Value ? null : Convert.ToString(r["OldValue"]),
+                                        NewValue = r["NewValue"] == DBNull.Value ? null : Convert.ToString(r["NewValue"]),
+                                        ChangedBy = Convert.ToString(r["ChangedBy"]),
+                                        ChangedOn = r["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r["ChangedOn"]) : DateTime.MinValue,
+                                        Version = versionA,
+                                        Modules = Convert.ToString(r["Modules"])
+                                    });
+                                }
+                            }
                         }
+
+                        // Query for version B - try both exact and case-insensitive matching
+                        using (var cmdB = new SqlCommand(@"SELECT [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
+                                                        FROM [dbo].[GateInDetailEditLog]
+                                                        WHERE [Modules] = 'ExportGateIn'
+                                                          AND (CAST([GIDNO] AS NVARCHAR(50)) = @GIDNO OR [GIDNO] = @GIDNO)
+                                                          AND (RTRIM(LTRIM([Version])) = @V OR LOWER(RTRIM(LTRIM([Version]))) = LOWER(@V))", sql))
+                        {
+                            cmdB.Parameters.AddWithValue("@GIDNO", gidnoToTry);
+                            cmdB.Parameters.AddWithValue("@V", versionB.Trim());
+                            
+                            using (var r2 = cmdB.ExecuteReader())
+                            {
+                                while (r2.Read())
+                                {
+                                    b.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                                    {
+                                        GIDNO = Convert.ToString(r2["GIDNO"]),
+                                        FieldName = Convert.ToString(r2["FieldName"]),
+                                        OldValue = r2["OldValue"] == DBNull.Value ? null : Convert.ToString(r2["OldValue"]),
+                                        NewValue = r2["NewValue"] == DBNull.Value ? null : Convert.ToString(r2["NewValue"]),
+                                        ChangedBy = Convert.ToString(r2["ChangedBy"]),
+                                        ChangedOn = r2["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r2["ChangedOn"]) : DateTime.MinValue,
+                                        Version = versionB,
+                                        Modules = Convert.ToString(r2["Modules"])
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    
+                    // If we found data for either version, break out
+                    if (a.Count > 0 || b.Count > 0)
+                    {
+                        break;
                     }
                 }
             }
@@ -1915,6 +1986,10 @@ namespace scfs_erp.Controllers.Export
             }
             catch { /* Best-effort mapping */ }
 
+            // Debug: Log what we're searching for
+            System.Diagnostics.Debug.WriteLine($"EditLogGateInCompare: gidid={gidid}, gidnoString={gidnoString}, versionA={versionA}, versionB={versionB}");
+            System.Diagnostics.Debug.WriteLine($"EditLogGateInCompare: Found {a.Count} rows for versionA, {b.Count} rows for versionB");
+            
             ViewBag.GIDNO = gidid.Value;
             ViewBag.VersionA = versionA;
             ViewBag.VersionB = versionB;
