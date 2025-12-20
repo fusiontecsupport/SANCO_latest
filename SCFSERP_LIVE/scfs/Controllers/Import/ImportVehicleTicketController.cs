@@ -974,6 +974,10 @@ namespace scfs_erp.Controllers.Import
                 }
             }
 
+            // Filter out QRCDIMGPATH (QR Code Image Path) from display
+            list = list.Where(row => !row.FieldName.Equals("QRCDIMGPATH", StringComparison.OrdinalIgnoreCase) && 
+                                     !row.FieldName.Equals("QR Code Image Path", StringComparison.OrdinalIgnoreCase)).ToList();
+
             // Map technical field names to friendly form labels and raw codes to display values
             try
             {
@@ -1161,6 +1165,12 @@ namespace scfs_erp.Controllers.Import
                 }
             }
 
+            // Filter out QRCDIMGPATH (QR Code Image Path) from display
+            rowsA = rowsA.Where(row => !row.FieldName.Equals("QRCDIMGPATH", StringComparison.OrdinalIgnoreCase) && 
+                                       !row.FieldName.Equals("QR Code Image Path", StringComparison.OrdinalIgnoreCase)).ToList();
+            rowsB = rowsB.Where(row => !row.FieldName.Equals("QRCDIMGPATH", StringComparison.OrdinalIgnoreCase) && 
+                                       !row.FieldName.Equals("QR Code Image Path", StringComparison.OrdinalIgnoreCase)).ToList();
+
             // Map technical field names to friendly form labels
             try
             {
@@ -1275,7 +1285,7 @@ namespace scfs_erp.Controllers.Import
             {
                 "VTDID", "PRCSDATE", "LMUSRID", "CUSRID",
                 "COMPYID", "SDPTID",
-                "TRNSPRTID", "VHLMID"
+                "TRNSPRTID", "VHLMID", "QRCDIMGPATH"
             };
 
             // Compute the next version
@@ -1422,7 +1432,7 @@ namespace scfs_erp.Controllers.Import
 
             var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
-                "VTDID", "PRCSDATE", "LMUSRID", "CUSRID", "COMPYID", "SDPTID", "TRNSPRTID", "VHLMID"
+                "VTDID", "PRCSDATE", "LMUSRID", "CUSRID", "COMPYID", "SDPTID", "TRNSPRTID", "VHLMID", "QRCDIMGPATH"
             };
 
             var props = typeof(VehicleTicketDetail).GetProperties(BindingFlags.Public | BindingFlags.Instance);
