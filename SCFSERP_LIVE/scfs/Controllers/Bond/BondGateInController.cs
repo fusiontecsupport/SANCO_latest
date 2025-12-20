@@ -913,6 +913,9 @@ namespace scfs_erp.Controllers.Bond
             versionA = (versionA ?? string.Empty).Trim().Replace("\t", "").Replace("\r", "").Replace("\n", "");
             versionB = (versionB ?? string.Empty).Trim().Replace("\t", "").Replace("\r", "").Replace("\n", "");
             
+            // Debug: Log what we're searching for
+            System.Diagnostics.Debug.WriteLine($"BondGateIn EditLogGateInCompare: gidid={gidid}, versionA={versionA}, versionB={versionB}");
+            
             // Map '0' or 'v0'/'V0' to 'v0-<GIDNO>' for baseline comparisons
             // First, get the actual GIDNO string from the BondGateInDetail table
             string gidnoString = gidid.Value.ToString();
@@ -972,54 +975,122 @@ namespace scfs_erp.Controllers.Bond
             var rowsB = new List<scfs_erp.Models.GateInDetailEditLogRow>();
             if (cs != null && !string.IsNullOrWhiteSpace(cs.ConnectionString))
             {
-                using (var sql = new SqlConnection(cs.ConnectionString))
-                using (var cmd = new SqlCommand(@"SELECT [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
-                                                FROM [dbo].[GateInDetailEditLog]
-                                                WHERE [Modules] = 'BondGateIn'
-                                                  AND [GIDNO] = @GIDNO
-                                                  AND RTRIM(LTRIM([Version])) = @V", sql))
+                // Build list of possible GIDNO formats to try (with and without leading zeros)
+                var gidnoFormats = new List<string> { gidnoString };
+                if (gidid.HasValue)
                 {
-                    cmd.Parameters.Add("@GIDNO", System.Data.SqlDbType.NVarChar, 50);
-                    cmd.Parameters.Add("@V", System.Data.SqlDbType.NVarChar, 100);
-
-                    sql.Open();
-                    cmd.Parameters["@GIDNO"].Value = gidnoString;
-                    cmd.Parameters["@V"].Value = versionA;
-                    using (var r = cmd.ExecuteReader())
+                    var gididStr = gidid.Value.ToString();
+                    var paddedGidid = gidid.Value.ToString("D5"); // Pad to 5 digits with leading zeros
+                    if (paddedGidid != gididStr && paddedGidid != gidnoString)
                     {
-                        while (r.Read())
+                        gidnoFormats.Add(paddedGidid);
+                    }
+                    if (gididStr != gidnoString)
+                    {
+                        gidnoFormats.Add(gididStr);
+                    }
+                }
+
+                // First, try to find what GIDNO format is actually in the database
+                string actualGidno = null;
+                using (var sql = new SqlConnection(cs.ConnectionString))
+                {
+                    sql.Open();
+                    // Query to find any GIDNO for this gidid in BondGateIn module
+                    // Try each format until we find one
+                    foreach (var gidnoFormat in gidnoFormats.Distinct())
+                    {
+                        using (var cmdFind = new SqlCommand(@"SELECT DISTINCT TOP 1 [GIDNO]
+                                                             FROM [dbo].[GateInDetailEditLog]
+                                                             WHERE [Modules] = 'BondGateIn'
+                                                               AND (CAST([GIDNO] AS NVARCHAR(50)) = @GIDNO OR [GIDNO] = @GIDNO)", sql))
                         {
-                            rowsA.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                            cmdFind.Parameters.AddWithValue("@GIDNO", gidnoFormat);
+                            using (var r = cmdFind.ExecuteReader())
                             {
-                                GIDNO = Convert.ToString(r["GIDNO"]),
-                                FieldName = Convert.ToString(r["FieldName"]),
-                                OldValue = r["OldValue"] == DBNull.Value ? null : Convert.ToString(r["OldValue"]),
-                                NewValue = r["NewValue"] == DBNull.Value ? null : Convert.ToString(r["NewValue"]),
-                                ChangedBy = Convert.ToString(r["ChangedBy"]),
-                                ChangedOn = r["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r["ChangedOn"]) : DateTime.MinValue,
-                                Version = versionA,
-                                Modules = r["Modules"] == DBNull.Value ? null : Convert.ToString(r["Modules"])
-                            });
+                                if (r.Read())
+                                {
+                                    actualGidno = Convert.ToString(r["GIDNO"]);
+                                    break;
+                                }
+                            }
                         }
                     }
+                }
 
-                    cmd.Parameters["@V"].Value = versionB;
-                    using (var r2 = cmd.ExecuteReader())
+                // Use the actual GIDNO from database if found, otherwise try all formats
+                var gidnosToTry = actualGidno != null ? new List<string> { actualGidno } : gidnoFormats.Distinct().ToList();
+
+                // Try each GIDNO format until we find data
+                foreach (var gidnoToTry in gidnosToTry)
+                {
+                    using (var sql = new SqlConnection(cs.ConnectionString))
                     {
-                        while (r2.Read())
+                        sql.Open();
+                        
+                        // Query for version A - try both exact and case-insensitive matching
+                        using (var cmdA = new SqlCommand(@"SELECT [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
+                                                        FROM [dbo].[GateInDetailEditLog]
+                                                        WHERE [Modules] = 'BondGateIn'
+                                                          AND (CAST([GIDNO] AS NVARCHAR(50)) = @GIDNO OR [GIDNO] = @GIDNO)
+                                                          AND (RTRIM(LTRIM([Version])) = @V OR LOWER(RTRIM(LTRIM([Version]))) = LOWER(@V))", sql))
                         {
-                            rowsB.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                            cmdA.Parameters.AddWithValue("@GIDNO", gidnoToTry);
+                            cmdA.Parameters.AddWithValue("@V", versionA.Trim());
+                            
+                            using (var r = cmdA.ExecuteReader())
                             {
-                                GIDNO = Convert.ToString(r2["GIDNO"]),
-                                FieldName = Convert.ToString(r2["FieldName"]),
-                                OldValue = r2["OldValue"] == DBNull.Value ? null : Convert.ToString(r2["OldValue"]),
-                                NewValue = r2["NewValue"] == DBNull.Value ? null : Convert.ToString(r2["NewValue"]),
-                                ChangedBy = Convert.ToString(r2["ChangedBy"]),
-                                ChangedOn = r2["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r2["ChangedOn"]) : DateTime.MinValue,
-                                Version = versionB,
-                                Modules = r2["Modules"] == DBNull.Value ? null : Convert.ToString(r2["Modules"])
-                            });
+                                while (r.Read())
+                                {
+                                    rowsA.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                                    {
+                                        GIDNO = Convert.ToString(r["GIDNO"]),
+                                        FieldName = Convert.ToString(r["FieldName"]),
+                                        OldValue = r["OldValue"] == DBNull.Value ? null : Convert.ToString(r["OldValue"]),
+                                        NewValue = r["NewValue"] == DBNull.Value ? null : Convert.ToString(r["NewValue"]),
+                                        ChangedBy = Convert.ToString(r["ChangedBy"]),
+                                        ChangedOn = r["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r["ChangedOn"]) : DateTime.MinValue,
+                                        Version = versionA,
+                                        Modules = r["Modules"] == DBNull.Value ? null : Convert.ToString(r["Modules"])
+                                    });
+                                }
+                            }
                         }
+
+                        // Query for version B - try both exact and case-insensitive matching
+                        using (var cmdB = new SqlCommand(@"SELECT [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
+                                                        FROM [dbo].[GateInDetailEditLog]
+                                                        WHERE [Modules] = 'BondGateIn'
+                                                          AND (CAST([GIDNO] AS NVARCHAR(50)) = @GIDNO OR [GIDNO] = @GIDNO)
+                                                          AND (RTRIM(LTRIM([Version])) = @V OR LOWER(RTRIM(LTRIM([Version]))) = LOWER(@V))", sql))
+                        {
+                            cmdB.Parameters.AddWithValue("@GIDNO", gidnoToTry);
+                            cmdB.Parameters.AddWithValue("@V", versionB.Trim());
+                            
+                            using (var r2 = cmdB.ExecuteReader())
+                            {
+                                while (r2.Read())
+                                {
+                                    rowsB.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                                    {
+                                        GIDNO = Convert.ToString(r2["GIDNO"]),
+                                        FieldName = Convert.ToString(r2["FieldName"]),
+                                        OldValue = r2["OldValue"] == DBNull.Value ? null : Convert.ToString(r2["OldValue"]),
+                                        NewValue = r2["NewValue"] == DBNull.Value ? null : Convert.ToString(r2["NewValue"]),
+                                        ChangedBy = Convert.ToString(r2["ChangedBy"]),
+                                        ChangedOn = r2["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r2["ChangedOn"]) : DateTime.MinValue,
+                                        Version = versionB,
+                                        Modules = r2["Modules"] == DBNull.Value ? null : Convert.ToString(r2["Modules"])
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    
+                    // If we found data for either version, break out
+                    if (rowsA.Count > 0 || rowsB.Count > 0)
+                    {
+                        break;
                     }
                 }
             }
@@ -1135,6 +1206,10 @@ namespace scfs_erp.Controllers.Bond
             }
             catch { /* best-effort mapping for compare page */ }
 
+            // Debug: Log what we found
+            System.Diagnostics.Debug.WriteLine($"BondGateIn EditLogGateInCompare: gidid={gidid}, gidnoString={gidnoString}, versionA={versionA}, versionB={versionB}");
+            System.Diagnostics.Debug.WriteLine($"BondGateIn EditLogGateInCompare: Found {rowsA.Count} rows for versionA, {rowsB.Count} rows for versionB");
+
             // Fetch bond-related fields from bondinfodtls table if not in edit log
             try
             {
@@ -1227,6 +1302,10 @@ namespace scfs_erp.Controllers.Bond
                 }
             }
             catch { /* best-effort to add bond-related fields */ }
+
+            // Debug: Log what we found
+            System.Diagnostics.Debug.WriteLine($"BondGateIn EditLogGateInCompare: gidid={gidid}, gidnoString={gidnoString}, versionA={versionA}, versionB={versionB}");
+            System.Diagnostics.Debug.WriteLine($"BondGateIn EditLogGateInCompare: Found {rowsA.Count} rows for versionA, {rowsB.Count} rows for versionB");
 
             ViewBag.GIDNO = gidid.Value;
             ViewBag.VersionA = versionA;
@@ -1344,6 +1423,9 @@ namespace scfs_erp.Controllers.Bond
                 {
                     var i1 = ov == null ? (long?)null : Convert.ToInt64(ov);
                     var i2 = nv == null ? (long?)null : Convert.ToInt64(nv);
+                    // Always include DISPSTATUS even if both are 0 (0 = Enabled has meaning)
+                    bool alwaysInclude = p.Name.Equals("DISPSTATUS", StringComparison.OrdinalIgnoreCase);
+                    
                     // Only skip if both are null
                     if (!i1.HasValue && !i2.HasValue) { shouldLog = false; }
                     else
@@ -1353,10 +1435,10 @@ namespace scfs_erp.Controllers.Bond
                         var val2 = i2 ?? 0;
                         changed = val1 != val2;
                         // Only skip if both are 0 AND the field is not one that should log 0 changes
-                        // For Container Size (CONTNRSID), we want to log even when changing to/from 0
-                        if (val1 == 0 && val2 == 0)
+                        // For Container Size (CONTNRSID) and DISPSTATUS, we want to log even when changing to/from 0
+                        if (val1 == 0 && val2 == 0 && !alwaysInclude)
                         {
-                            // Skip only if both are 0 and unchanged
+                            // Skip only if both are 0 and unchanged (unless it's DISPSTATUS)
                             shouldLog = false;
                         }
                     }
@@ -1390,11 +1472,20 @@ namespace scfs_erp.Controllers.Bond
                 {
                     var s1 = (Convert.ToString(ov) ?? string.Empty).Trim();
                     var s2 = (Convert.ToString(nv) ?? string.Empty).Trim();
+                    // Always include GIREMKRS (Remarks) even if empty (so it shows in compare)
+                    bool alwaysInclude = p.Name.Equals("GIREMKRS", StringComparison.OrdinalIgnoreCase);
+                    
                     // Only skip if both are truly empty/null (treat empty and null as same)
-                    if (string.IsNullOrEmpty(s1) && string.IsNullOrEmpty(s2)) { shouldLog = false; }
+                    // BUT always include GIREMKRS
+                    if (string.IsNullOrEmpty(s1) && string.IsNullOrEmpty(s2) && !alwaysInclude) { shouldLog = false; }
                     else
                     {
                         changed = !string.Equals(s1, s2, StringComparison.Ordinal);
+                        // If it's GIREMKRS and both are empty, still log it (so it appears in compare)
+                        if (alwaysInclude && string.IsNullOrEmpty(s1) && string.IsNullOrEmpty(s2))
+                        {
+                            changed = false; // No change, but we still want to show it
+                        }
                     }
                 }
                 else
@@ -1854,31 +1945,43 @@ namespace scfs_erp.Controllers.Bond
                 var valObj = p.GetValue(snapshot, null);
                 var type = Nullable.GetUnderlyingType(p.PropertyType) ?? p.PropertyType;
 
+                // Always include DISPSTATUS and GIREMKRS even if empty/zero
+                bool alwaysInclude = p.Name.Equals("DISPSTATUS", StringComparison.OrdinalIgnoreCase) || 
+                                     p.Name.Equals("GIREMKRS", StringComparison.OrdinalIgnoreCase);
+
                 // Skip empty/defaults for strings and zero-equivalents for numbers to reduce noise
+                // BUT always include DISPSTATUS and GIREMKRS
                 if (type == typeof(string))
                 {
                     var s = (Convert.ToString(valObj) ?? string.Empty).Trim();
                     bool isDefault = string.IsNullOrEmpty(s) || s == "-" || s == "0" || s == "0.0" || s == "0.00" || s == "0.000" || s == "0.0000";
-                    if (isDefault) continue;
+                    if (isDefault && !alwaysInclude) continue;
                 }
                 else if (type == typeof(int) || type == typeof(long) || type == typeof(short))
                 {
                     var i = Convert.ToInt64(valObj ?? 0);
-                    if (i == 0) continue;
+                    if (i == 0 && !alwaysInclude) continue;
                 }
                 else if (type == typeof(decimal))
                 {
                     var d = ToNullableDecimal(valObj) ?? 0m;
-                    if (d == 0m) continue;
+                    if (d == 0m && !alwaysInclude) continue;
                 }
                 else if (type == typeof(DateTime))
                 {
                     var dt = (valObj as DateTime?) ?? default(DateTime);
-                    if (dt == default(DateTime)) continue;
+                    if (dt == default(DateTime) && !alwaysInclude) continue;
                 }
 
                 var formattedVal = FormatValForLogging(p.Name, valObj);
-                if (string.IsNullOrEmpty(formattedVal)) continue;
+                // Always include DISPSTATUS and GIREMKRS even if formatted value is empty
+                if (string.IsNullOrEmpty(formattedVal) && !alwaysInclude) continue;
+                
+                // For GIREMKRS, if it's empty, use "(empty)" as the value so it shows in compare
+                if (alwaysInclude && p.Name.Equals("GIREMKRS", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(formattedVal))
+                {
+                    formattedVal = "(empty)";
+                }
 
                 InsertEditLogRow(cs.ConnectionString, snapshot.GIDNO, p.Name, null, formattedVal, userId, baselineVer, "BondGateIn");
             }

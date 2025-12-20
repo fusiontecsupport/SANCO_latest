@@ -51,7 +51,7 @@
     // Fields to exclude from display
     var excludedFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        "VSLNAME"
+        "VSLNAME", "GIDID"
     };
     
     Func<string, string> getFriendlyName = fieldName => 
