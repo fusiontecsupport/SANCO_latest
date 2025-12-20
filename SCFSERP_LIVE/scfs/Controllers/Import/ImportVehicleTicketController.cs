@@ -974,9 +974,18 @@ namespace scfs_erp.Controllers.Import
                 }
             }
 
-            // Filter out QRCDIMGPATH (QR Code Image Path) from display
-            list = list.Where(row => !row.FieldName.Equals("QRCDIMGPATH", StringComparison.OrdinalIgnoreCase) && 
-                                     !row.FieldName.Equals("QR Code Image Path", StringComparison.OrdinalIgnoreCase)).ToList();
+            // Filter out unwanted fields from display
+            var excludedFieldNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "QRCDIMGPATH", "QR Code Image Path",
+                "ASLDID", "ASL ID",
+                "VTDESC", "Description",
+                "GIDID", "Gate In ID",
+                "VTSTYPE", "Status Type",
+                "VTDNO", "Ticket Detail No",
+                "VTTYPE", "Type"
+            };
+            list = list.Where(row => !excludedFieldNames.Contains(row.FieldName)).ToList();
 
             // Map technical field names to friendly form labels and raw codes to display values
             try
@@ -1165,11 +1174,19 @@ namespace scfs_erp.Controllers.Import
                 }
             }
 
-            // Filter out QRCDIMGPATH (QR Code Image Path) from display
-            rowsA = rowsA.Where(row => !row.FieldName.Equals("QRCDIMGPATH", StringComparison.OrdinalIgnoreCase) && 
-                                       !row.FieldName.Equals("QR Code Image Path", StringComparison.OrdinalIgnoreCase)).ToList();
-            rowsB = rowsB.Where(row => !row.FieldName.Equals("QRCDIMGPATH", StringComparison.OrdinalIgnoreCase) && 
-                                       !row.FieldName.Equals("QR Code Image Path", StringComparison.OrdinalIgnoreCase)).ToList();
+            // Filter out unwanted fields from display
+            var excludedFieldNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "QRCDIMGPATH", "QR Code Image Path",
+                "ASLDID", "ASL ID",
+                "VTDESC", "Description",
+                "GIDID", "Gate In ID",
+                "VTSTYPE", "Status Type",
+                "VTDNO", "Ticket Detail No",
+                "VTTYPE", "Type"
+            };
+            rowsA = rowsA.Where(row => !excludedFieldNames.Contains(row.FieldName)).ToList();
+            rowsB = rowsB.Where(row => !excludedFieldNames.Contains(row.FieldName)).ToList();
 
             // Map technical field names to friendly form labels
             try
@@ -1285,7 +1302,8 @@ namespace scfs_erp.Controllers.Import
             {
                 "VTDID", "PRCSDATE", "LMUSRID", "CUSRID",
                 "COMPYID", "SDPTID",
-                "TRNSPRTID", "VHLMID", "QRCDIMGPATH"
+                "TRNSPRTID", "VHLMID", "QRCDIMGPATH",
+                "ASLDID", "VTDESC", "GIDID", "VTSTYPE", "VTDNO", "VTTYPE"
             };
 
             // Compute the next version
@@ -1432,7 +1450,8 @@ namespace scfs_erp.Controllers.Import
 
             var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
-                "VTDID", "PRCSDATE", "LMUSRID", "CUSRID", "COMPYID", "SDPTID", "TRNSPRTID", "VHLMID", "QRCDIMGPATH"
+                "VTDID", "PRCSDATE", "LMUSRID", "CUSRID", "COMPYID", "SDPTID", "TRNSPRTID", "VHLMID", "QRCDIMGPATH",
+                "ASLDID", "VTDESC", "GIDID", "VTSTYPE", "VTDNO", "VTTYPE"
             };
 
             var props = typeof(VehicleTicketDetail).GetProperties(BindingFlags.Public | BindingFlags.Instance);
