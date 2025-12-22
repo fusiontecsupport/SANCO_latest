@@ -1561,10 +1561,27 @@ namespace scfs_erp.Controllers.Import
             if (gidid.HasValue)
             {
                 var baseLabel = "v0-" + gidnoString;
-                if (string.Equals(versionA, "0", StringComparison.OrdinalIgnoreCase) || string.Equals(versionA, "V0", StringComparison.OrdinalIgnoreCase) || string.Equals(versionA, "v0", StringComparison.OrdinalIgnoreCase))
+                // Normalize version A - handle both short forms and full forms
+                if (string.Equals(versionA, "0", StringComparison.OrdinalIgnoreCase) || 
+                    string.Equals(versionA, "V0", StringComparison.OrdinalIgnoreCase) || 
+                    string.Equals(versionA, "v0", StringComparison.OrdinalIgnoreCase))
                     versionA = baseLabel;
-                if (string.Equals(versionB, "0", StringComparison.OrdinalIgnoreCase) || string.Equals(versionB, "V0", StringComparison.OrdinalIgnoreCase) || string.Equals(versionB, "v0", StringComparison.OrdinalIgnoreCase))
+                else if (versionA.StartsWith("V0-", StringComparison.OrdinalIgnoreCase) || versionA.StartsWith("v0-", StringComparison.OrdinalIgnoreCase))
+                    versionA = baseLabel; // Normalize to lowercase v0- format
+                
+                // Normalize version B - handle both short forms and full forms
+                if (string.Equals(versionB, "0", StringComparison.OrdinalIgnoreCase) || 
+                    string.Equals(versionB, "V0", StringComparison.OrdinalIgnoreCase) || 
+                    string.Equals(versionB, "v0", StringComparison.OrdinalIgnoreCase))
                     versionB = baseLabel;
+                else if (versionB.StartsWith("V0-", StringComparison.OrdinalIgnoreCase) || versionB.StartsWith("v0-", StringComparison.OrdinalIgnoreCase))
+                    versionB = baseLabel; // Normalize to lowercase v0- format
+                
+                // For other versions (V1, V2, etc.), normalize to match database format (uppercase V)
+                if (versionA.StartsWith("v", StringComparison.OrdinalIgnoreCase) && !versionA.StartsWith("v0-", StringComparison.OrdinalIgnoreCase))
+                    versionA = "V" + versionA.Substring(1);
+                if (versionB.StartsWith("v", StringComparison.OrdinalIgnoreCase) && !versionB.StartsWith("v0-", StringComparison.OrdinalIgnoreCase))
+                    versionB = "V" + versionB.Substring(1);
             }
 
             var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
@@ -1575,7 +1592,8 @@ namespace scfs_erp.Controllers.Import
                 using (var sql = new SqlConnection(cs.ConnectionString))
                 using (var cmd = new SqlCommand(@"SELECT [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
                                                 FROM [dbo].[GateInDetailEditLog]
-                                                WHERE (CAST([GIDNO] AS NVARCHAR(50))=@GIDNO_STR OR CAST([GIDNO] AS NVARCHAR(50))=CAST(@GIDNO AS NVARCHAR(50))) AND RTRIM(LTRIM([Version]))=@V AND [Modules]='ImportGateIn'", sql))
+                                                WHERE (CAST([GIDNO] AS NVARCHAR(50))=@GIDNO_STR OR CAST([GIDNO] AS NVARCHAR(50))=CAST(@GIDNO AS NVARCHAR(50))) 
+                                                  AND LTRIM(RTRIM([Version]))=LTRIM(RTRIM(@V)) AND [Modules]='ImportGateIn'", sql))
                 {
                     cmd.Parameters.Add("@GIDNO", System.Data.SqlDbType.Int);
                     cmd.Parameters.Add("@GIDNO_STR", System.Data.SqlDbType.NVarChar, 50);
@@ -1591,7 +1609,7 @@ namespace scfs_erp.Controllers.Import
                         {
                             a.Add(new scfs_erp.Models.GateInDetailEditLogRow
                             {
-                                GIDNO = gidid.Value.ToString(),
+                                GIDNO = Convert.ToString(r["GIDNO"]), // Use actual GIDNO from database to preserve leading zeros
                                 FieldName = Convert.ToString(r["FieldName"]),
                                 OldValue = r["OldValue"] == DBNull.Value ? null : Convert.ToString(r["OldValue"]),
                                 NewValue = r["NewValue"] == DBNull.Value ? null : Convert.ToString(r["NewValue"]),
@@ -1610,7 +1628,7 @@ namespace scfs_erp.Controllers.Import
                         {
                             b.Add(new scfs_erp.Models.GateInDetailEditLogRow
                             {
-                                GIDNO = gidid.Value.ToString(),
+                                GIDNO = Convert.ToString(r2["GIDNO"]), // Use actual GIDNO from database to preserve leading zeros
                                 FieldName = Convert.ToString(r2["FieldName"]),
                                 OldValue = r2["OldValue"] == DBNull.Value ? null : Convert.ToString(r2["OldValue"]),
                                 NewValue = r2["NewValue"] == DBNull.Value ? null : Convert.ToString(r2["NewValue"]),

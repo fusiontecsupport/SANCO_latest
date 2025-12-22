@@ -130,6 +130,9 @@
         // ImportManualBill and ImportInvoice fields
         {"TRANDATE", "Date"}, {"TRANTIME", "Date/Time"}, {"TRANDNO", "Bill Number"}, {"TRANNO", "No"},
         {"TRANREFNAME", "CHA"}, {"BANKMID", "Bank"}, {"LCATEID", "Labour"},
+        // ImportDeStuff detail fields
+        {"Detail.LCATEID", "Labour"}, {"Detail.ASLDTYPE", "Destuff Type"}, {"Detail.ASLOTYPE", "Operation"}, {"Detail.DISPSTATUS", "Status"},
+        {"Detail.ASLLTYPE", "Labour Type"},
         {"TRANMODE", "Mode"}, {"TRANMODEDETL", "Mode Detail"}, {"TRANGAMT", "Gross Amount"}, {"TRANNAMT", "Net Amount"},
         {"TRANROAMT", "Round Off Amount"}, {"TRANREFAMT", "Amount"}, {"TRANRMKS", "Remarks"},
         {"TRANCGSTAMT", "C.G.S.T."}, {"TRANSGSTAMT", "S.G.S.T."}, {"TRANIGSTAMT", "I.G.S.T."},
@@ -187,8 +190,8 @@
         "TRANHAMT", "Handling Amount", "TRANLMDATE", "TRANLSDATE", "TRANNARTN", "Narration", "TRANREFBNAME", "Bank" // StuffingBill - exclude Handling Amount, Lorry dates, Narration, and duplicate Bank
     };
     
-    // For ExBondGateIn, ImportLoadSlip, and OpenSheet, don't exclude Status - user wants to see it
-    if (module != "ExBondGateIn" && module != "ImportLoadSlip" && module != "OpenSheet")
+    // For ExBondGateIn, ImportLoadSlip, OpenSheet, and ImportDeStuff, don't exclude Status - user wants to see it
+    if (module != "ExBondGateIn" && module != "ImportLoadSlip" && module != "OpenSheet" && module != "ImportDeStuff")
     {
         excludedFields.Add("Status");
         excludedFields.Add("DISPSTATUS");
