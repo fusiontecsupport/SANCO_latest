@@ -940,6 +940,10 @@ namespace scfs_erp.Controllers.Import
                 return RedirectToAction("EditLogDeStuff", new { aslmid = aslmid });
             }
 
+            // Debug: Log raw input parameters
+            System.Diagnostics.Debug.WriteLine(string.Format("EditLogDeStuffCompare: Raw input - aslmid={0}, versionA='{1}', versionB='{2}'", 
+                aslmid.Value, versionA ?? "(null)", versionB ?? "(null)"));
+
             string aslmdnoString = aslmid.Value.ToString();
             var deStuffRecord = context.authorizatioslipmaster.AsNoTracking().FirstOrDefault(x => x.ASLMID == aslmid.Value);
             if (deStuffRecord != null && !string.IsNullOrEmpty(deStuffRecord.ASLMDNO))
@@ -947,21 +951,89 @@ namespace scfs_erp.Controllers.Import
                 aslmdnoString = deStuffRecord.ASLMDNO;
             }
 
+            // Debug: Log retrieved ASLMDNO
+            System.Diagnostics.Debug.WriteLine(string.Format("EditLogDeStuffCompare: ASLMDNO from DB = '{0}'", aslmdnoString));
+
+            // Normalize version strings (trim all whitespace including tabs, newlines, etc.)
             versionA = (versionA ?? string.Empty).Trim();
             versionB = (versionB ?? string.Empty).Trim();
+            // Remove all whitespace characters
+            versionA = System.Text.RegularExpressions.Regex.Replace(versionA, @"\s+", "");
+            versionB = System.Text.RegularExpressions.Regex.Replace(versionB, @"\s+", "");
+            
+            // Debug: Log after initial trim
+            System.Diagnostics.Debug.WriteLine(string.Format("EditLogDeStuffCompare: After trim - versionA='{0}', versionB='{1}'", versionA, versionB));
             
             if (aslmid.HasValue)
             {
                 var baseLabel = "v0-" + aslmdnoString;
+                // Normalize version A - handle both short forms and full forms
                 if (string.Equals(versionA, "0", StringComparison.OrdinalIgnoreCase) || 
                     string.Equals(versionA, "V0", StringComparison.OrdinalIgnoreCase) || 
                     string.Equals(versionA, "v0", StringComparison.OrdinalIgnoreCase))
                     versionA = baseLabel;
+                else if (versionA.StartsWith("V0-", StringComparison.OrdinalIgnoreCase) || versionA.StartsWith("v0-", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Extract the number part and rebuild with correct format
+                    var parts = versionA.Split(new[] { '-' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length > 1)
+                    {
+                        versionA = "v0-" + parts[1].Trim();
+                    }
+                    else
+                    {
+                        versionA = baseLabel; // Normalize to lowercase v0- format
+                    }
+                }
+                
+                // Normalize version B - handle both short forms and full forms
                 if (string.Equals(versionB, "0", StringComparison.OrdinalIgnoreCase) || 
                     string.Equals(versionB, "V0", StringComparison.OrdinalIgnoreCase) || 
                     string.Equals(versionB, "v0", StringComparison.OrdinalIgnoreCase))
                     versionB = baseLabel;
+                else if (versionB.StartsWith("V0-", StringComparison.OrdinalIgnoreCase) || versionB.StartsWith("v0-", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Extract the number part and rebuild with correct format
+                    var parts = versionB.Split(new[] { '-' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length > 1)
+                    {
+                        versionB = "v0-" + parts[1].Trim();
+                    }
+                    else
+                    {
+                        versionB = baseLabel; // Normalize to lowercase v0- format
+                    }
+                }
+                
+                // For other versions (V1, V2, etc.), normalize to match database format (uppercase V)
+                if (versionA.StartsWith("v", StringComparison.OrdinalIgnoreCase) && !versionA.StartsWith("v0-", StringComparison.OrdinalIgnoreCase))
+                {
+                    var parts = versionA.Split(new[] { '-' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length > 1)
+                    {
+                        versionA = "V" + parts[0].Substring(1) + "-" + parts[1].Trim();
+                    }
+                    else
+                    {
+                        versionA = "V" + versionA.Substring(1);
+                    }
+                }
+                if (versionB.StartsWith("v", StringComparison.OrdinalIgnoreCase) && !versionB.StartsWith("v0-", StringComparison.OrdinalIgnoreCase))
+                {
+                    var parts = versionB.Split(new[] { '-' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length > 1)
+                    {
+                        versionB = "V" + parts[0].Substring(1) + "-" + parts[1].Trim();
+                    }
+                    else
+                    {
+                        versionB = "V" + versionB.Substring(1);
+                    }
+                }
             }
+
+            // Debug: Log final normalized versions
+            System.Diagnostics.Debug.WriteLine(string.Format("EditLogDeStuffCompare: Final normalized - versionA='{0}', versionB='{1}'", versionA, versionB));
 
             var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
             var rowsA = new List<scfs_erp.Models.GateInDetailEditLogRow>();
@@ -970,55 +1042,122 @@ namespace scfs_erp.Controllers.Import
             if (cs != null && !string.IsNullOrWhiteSpace(cs.ConnectionString))
             {
                 using (var sql = new SqlConnection(cs.ConnectionString))
-                using (var cmd = new SqlCommand(@"SELECT [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
-                                                FROM [dbo].[GateInDetailEditLog]
-                                                WHERE [Modules] = 'ImportDeStuff'
-                                                  AND (CAST([GIDNO] AS NVARCHAR(50)) = @ASLMDNO_STR OR CAST([GIDNO] AS NVARCHAR(50)) = CAST(@ASLMID AS NVARCHAR(50)))
-                                                  AND RTRIM(LTRIM([Version])) = @V", sql))
                 {
-                    cmd.Parameters.Add("@ASLMID", System.Data.SqlDbType.Int);
-                    cmd.Parameters.Add("@ASLMDNO_STR", System.Data.SqlDbType.NVarChar, 50);
-                    cmd.Parameters.Add("@V", System.Data.SqlDbType.NVarChar, 100);
-
                     sql.Open();
-                    cmd.Parameters["@ASLMID"].Value = aslmid.Value;
-                    cmd.Parameters["@ASLMDNO_STR"].Value = aslmdnoString;
-                    cmd.Parameters["@V"].Value = versionA.Trim();
-                    using (var r = cmd.ExecuteReader())
+                    
+                    // First, check what versions actually exist in the database for this ASLMDNO
+                    // Try to parse ASLMDNO as integer for comparison
+                    int aslmdnoIntCheck = 0;
+                    int.TryParse(aslmdnoString, out aslmdnoIntCheck);
+                    
+                    using (var checkCmd = new SqlCommand(@"SELECT DISTINCT LTRIM(RTRIM([Version])) as Version, CAST([GIDNO] AS NVARCHAR(50)) as GIDNO
+                                                          FROM [dbo].[GateInDetailEditLog]
+                                                          WHERE [Modules] = 'ImportDeStuff'
+                                                            AND (
+                                                              CAST([GIDNO] AS NVARCHAR(50)) = @ASLMDNO_STR 
+                                                              OR CAST([GIDNO] AS NVARCHAR(50)) = CAST(@ASLMID AS NVARCHAR(50))
+                                                              OR (ISNUMERIC([GIDNO]) = 1 AND CAST([GIDNO] AS INT) = @ASLMDNO_INT)
+                                                              OR (ISNUMERIC([GIDNO]) = 1 AND CAST([GIDNO] AS INT) = @ASLMID)
+                                                            )", sql))
                     {
-                        while (r.Read())
+                        checkCmd.Parameters.Add("@ASLMID", System.Data.SqlDbType.Int);
+                        checkCmd.Parameters.Add("@ASLMDNO_STR", System.Data.SqlDbType.NVarChar, 50);
+                        checkCmd.Parameters.Add("@ASLMDNO_INT", System.Data.SqlDbType.Int);
+                        checkCmd.Parameters["@ASLMID"].Value = aslmid.Value;
+                        checkCmd.Parameters["@ASLMDNO_STR"].Value = aslmdnoString;
+                        checkCmd.Parameters["@ASLMDNO_INT"].Value = aslmdnoIntCheck;
+                        
+                        var existingVersions = new List<string>();
+                        using (var checkR = checkCmd.ExecuteReader())
                         {
-                            rowsA.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                            while (checkR.Read())
                             {
-                                GIDNO = Convert.ToString(r["GIDNO"]),
-                                FieldName = Convert.ToString(r["FieldName"]),
-                                OldValue = r["OldValue"] == DBNull.Value ? null : Convert.ToString(r["OldValue"]),
-                                NewValue = r["NewValue"] == DBNull.Value ? null : Convert.ToString(r["NewValue"]),
-                                ChangedBy = Convert.ToString(r["ChangedBy"]),
-                                ChangedOn = r["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r["ChangedOn"]) : DateTime.MinValue,
-                                Version = versionA,
-                                Modules = r["Modules"] == DBNull.Value ? null : Convert.ToString(r["Modules"])
-                            });
+                                var ver = checkR["Version"] == DBNull.Value ? null : Convert.ToString(checkR["Version"]);
+                                var gidno = checkR["GIDNO"] == DBNull.Value ? null : Convert.ToString(checkR["GIDNO"]);
+                                if (!string.IsNullOrEmpty(ver))
+                                {
+                                    existingVersions.Add(ver.Trim());
+                                }
+                                System.Diagnostics.Debug.WriteLine(string.Format("EditLogDeStuffCompare: Found version '{0}' for GIDNO '{1}'", ver, gidno));
+                            }
                         }
+                        System.Diagnostics.Debug.WriteLine(string.Format("EditLogDeStuffCompare: All existing versions for ASLMDNO '{0}' or ASLMID '{1}': {2}", 
+                            aslmdnoString, aslmid.Value, string.Join(", ", existingVersions.Distinct())));
                     }
-
-                    cmd.Parameters["@V"].Value = versionB.Trim();
-                    using (var r2 = cmd.ExecuteReader())
+                    
+                    // Now query for version A
+                    // Handle both string and integer matching for GIDNO (with and without leading zeros)
+                    // Use the same integer value we already parsed
+                    
+                    using (var cmd = new SqlCommand(@"SELECT [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
+                                                    FROM [dbo].[GateInDetailEditLog]
+                                                    WHERE [Modules] = 'ImportDeStuff'
+                                                      AND (
+                                                        CAST([GIDNO] AS NVARCHAR(50)) = @ASLMDNO_STR 
+                                                        OR CAST([GIDNO] AS NVARCHAR(50)) = CAST(@ASLMID AS NVARCHAR(50))
+                                                        OR (ISNUMERIC([GIDNO]) = 1 AND CAST([GIDNO] AS INT) = @ASLMDNO_INT)
+                                                        OR (ISNUMERIC([GIDNO]) = 1 AND CAST([GIDNO] AS INT) = @ASLMID)
+                                                      )
+                                                      AND LTRIM(RTRIM([Version])) = LTRIM(RTRIM(@V))", sql))
                     {
-                        while (r2.Read())
+                        cmd.Parameters.Add("@ASLMID", System.Data.SqlDbType.Int);
+                        cmd.Parameters.Add("@ASLMDNO_STR", System.Data.SqlDbType.NVarChar, 50);
+                        cmd.Parameters.Add("@ASLMDNO_INT", System.Data.SqlDbType.Int);
+                        cmd.Parameters.Add("@V", System.Data.SqlDbType.NVarChar, 100);
+
+                        cmd.Parameters["@ASLMID"].Value = aslmid.Value;
+                        cmd.Parameters["@ASLMDNO_STR"].Value = aslmdnoString;
+                        cmd.Parameters["@ASLMDNO_INT"].Value = aslmdnoIntCheck;
+                        cmd.Parameters["@V"].Value = versionA.Trim();
+                        
+                        System.Diagnostics.Debug.WriteLine(string.Format("EditLogDeStuffCompare: Querying for versionA - ASLMDNO='{0}', ASLMID={1}, Version='{2}'", 
+                            aslmdnoString, aslmid.Value, versionA.Trim()));
+                        
+                        using (var r = cmd.ExecuteReader())
                         {
-                            rowsB.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                            while (r.Read())
                             {
-                                GIDNO = Convert.ToString(r2["GIDNO"]),
-                                FieldName = Convert.ToString(r2["FieldName"]),
-                                OldValue = r2["OldValue"] == DBNull.Value ? null : Convert.ToString(r2["OldValue"]),
-                                NewValue = r2["NewValue"] == DBNull.Value ? null : Convert.ToString(r2["NewValue"]),
-                                ChangedBy = Convert.ToString(r2["ChangedBy"]),
-                                ChangedOn = r2["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r2["ChangedOn"]) : DateTime.MinValue,
-                                Version = versionB,
-                                Modules = r2["Modules"] == DBNull.Value ? null : Convert.ToString(r2["Modules"])
-                            });
+                                rowsA.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                                {
+                                    GIDNO = Convert.ToString(r["GIDNO"]),
+                                    FieldName = Convert.ToString(r["FieldName"]),
+                                    OldValue = r["OldValue"] == DBNull.Value ? null : Convert.ToString(r["OldValue"]),
+                                    NewValue = r["NewValue"] == DBNull.Value ? null : Convert.ToString(r["NewValue"]),
+                                    ChangedBy = Convert.ToString(r["ChangedBy"]),
+                                    ChangedOn = r["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r["ChangedOn"]) : DateTime.MinValue,
+                                    Version = versionA,
+                                    Modules = r["Modules"] == DBNull.Value ? null : Convert.ToString(r["Modules"])
+                                });
+                            }
                         }
+                        
+                        System.Diagnostics.Debug.WriteLine(string.Format("EditLogDeStuffCompare: Found {0} rows for versionA='{1}'", rowsA.Count, versionA.Trim()));
+
+                        // Query for version B
+                        cmd.Parameters["@V"].Value = versionB.Trim();
+                        
+                        System.Diagnostics.Debug.WriteLine(string.Format("EditLogDeStuffCompare: Querying for versionB - ASLMDNO='{0}', ASLMID={1}, Version='{2}'", 
+                            aslmdnoString, aslmid.Value, versionB.Trim()));
+                        
+                        using (var r2 = cmd.ExecuteReader())
+                        {
+                            while (r2.Read())
+                            {
+                                rowsB.Add(new scfs_erp.Models.GateInDetailEditLogRow
+                                {
+                                    GIDNO = Convert.ToString(r2["GIDNO"]),
+                                    FieldName = Convert.ToString(r2["FieldName"]),
+                                    OldValue = r2["OldValue"] == DBNull.Value ? null : Convert.ToString(r2["OldValue"]),
+                                    NewValue = r2["NewValue"] == DBNull.Value ? null : Convert.ToString(r2["NewValue"]),
+                                    ChangedBy = Convert.ToString(r2["ChangedBy"]),
+                                    ChangedOn = r2["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r2["ChangedOn"]) : DateTime.MinValue,
+                                    Version = versionB,
+                                    Modules = r2["Modules"] == DBNull.Value ? null : Convert.ToString(r2["Modules"])
+                                });
+                            }
+                        }
+                        
+                        System.Diagnostics.Debug.WriteLine(string.Format("EditLogDeStuffCompare: Found {0} rows for versionB='{1}'", rowsB.Count, versionB.Trim()));
                     }
                 }
             }
@@ -1113,6 +1252,19 @@ namespace scfs_erp.Controllers.Import
                 }
             }
             catch { /* Best-effort mapping; do not fail page if lookups have issues */ }
+
+            // Debug: Log what we found
+            System.Diagnostics.Debug.WriteLine($"EditLogDeStuffCompare: Found {rowsA.Count} rows for versionA={versionA}, {rowsB.Count} rows for versionB={versionB}");
+            if (rowsA.Count > 0)
+            {
+                var firstRowA = rowsA.First();
+                System.Diagnostics.Debug.WriteLine($"EditLogDeStuffCompare: First rowA - FieldName={firstRowA.FieldName}, NewValue={firstRowA.NewValue}, OldValue={firstRowA.OldValue}");
+            }
+            if (rowsB.Count > 0)
+            {
+                var firstRowB = rowsB.First();
+                System.Diagnostics.Debug.WriteLine($"EditLogDeStuffCompare: First rowB - FieldName={firstRowB.FieldName}, NewValue={firstRowB.NewValue}, OldValue={firstRowB.OldValue}");
+            }
 
             ViewBag.Module = "ImportDeStuff";
             ViewBag.ASLMID = aslmid.Value;

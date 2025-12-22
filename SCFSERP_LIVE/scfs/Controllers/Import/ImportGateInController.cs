@@ -1543,9 +1543,9 @@ namespace scfs_erp.Controllers.Import
                 return RedirectToAction("EditLogGateIn", new { gidid = gidid });
             }
 
-            // Normalize version strings (trim whitespace) and support baseline shortcuts
-            versionA = (versionA ?? string.Empty).Trim();
-            versionB = (versionB ?? string.Empty).Trim();
+            // Normalize version strings (trim all whitespace including tabs) and support baseline shortcuts
+            versionA = (versionA ?? string.Empty).Trim().Replace("\t", "").Replace("\r", "").Replace("\n", "");
+            versionB = (versionB ?? string.Empty).Trim().Replace("\t", "").Replace("\r", "").Replace("\n", "");
             // Map '0' or 'v0'/'V0' to 'v0-<GIDNO>' for baseline comparisons
             string gidnoString = gidid.Value.ToString();
             try
