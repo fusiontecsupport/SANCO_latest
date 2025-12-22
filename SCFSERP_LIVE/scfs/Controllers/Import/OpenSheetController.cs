@@ -131,9 +131,9 @@ namespace scfs_erp.Controllers
             //-------------------------------DISPSTATUS----
 
             List<SelectListItem> selectedDISPSTATUS = new List<SelectListItem>();
-            SelectListItem selectedItemDSP = new SelectListItem { Text = "INBOOKS", Value = "0", Selected = false };
+            SelectListItem selectedItemDSP = new SelectListItem { Text = "INBOOKS", Value = "0", Selected = true };
             selectedDISPSTATUS.Add(selectedItemDSP);
-            selectedItemDSP = new SelectListItem { Text = "CANCELLED", Value = "1", Selected = true };
+            selectedItemDSP = new SelectListItem { Text = "CANCELLED", Value = "1", Selected = false };
             selectedDISPSTATUS.Add(selectedItemDSP);
             ViewBag.DISPSTATUS = selectedDISPSTATUS;
 
@@ -680,9 +680,9 @@ namespace scfs_erp.Controllers
             //-------------------------------DISPSTATUS----
 
             List<SelectListItem> selectedDISPSTATUS = new List<SelectListItem>();
-            SelectListItem selectedItemDSP = new SelectListItem { Text = "INBOOKS", Value = "0", Selected = false };
+            SelectListItem selectedItemDSP = new SelectListItem { Text = "INBOOKS", Value = "0", Selected = true };
             selectedDISPSTATUS.Add(selectedItemDSP);
-            selectedItemDSP = new SelectListItem { Text = "CANCELLED", Value = "1", Selected = true };
+            selectedItemDSP = new SelectListItem { Text = "CANCELLED", Value = "1", Selected = false };
             selectedDISPSTATUS.Add(selectedItemDSP);
             ViewBag.DISPSTATUS = selectedDISPSTATUS;
 
@@ -741,6 +741,15 @@ namespace scfs_erp.Controllers
                 ViewBag.OSBILLGSTNO = sql5[0].CATEBGSTNO;
 
                 ViewBag.T_PRDTGID = new SelectList(context.productgroupmasters.Where(x => x.DISPSTATUS == 0).OrderBy(x => x.PRDTGDESC), "PRDTGID", "PRDTGDESC");
+                
+                // Set DISPSTATUS with current value when editing
+                List<SelectListItem> selectedDISPSTATUS = new List<SelectListItem>();
+                SelectListItem selectedItemDSP = new SelectListItem { Text = "INBOOKS", Value = "0", Selected = (master.DISPSTATUS == 0) };
+                selectedDISPSTATUS.Add(selectedItemDSP);
+                selectedItemDSP = new SelectListItem { Text = "CANCELLED", Value = "1", Selected = (master.DISPSTATUS == 1) };
+                selectedDISPSTATUS.Add(selectedItemDSP);
+                ViewBag.DISPSTATUS = selectedDISPSTATUS;
+                
                 //--------End of dropdown
 
 

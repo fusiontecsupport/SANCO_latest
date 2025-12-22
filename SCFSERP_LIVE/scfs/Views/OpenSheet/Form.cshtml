@@ -327,8 +327,22 @@
                                         </div>
                                         <div class="col-md-1">
                                             <div class="form-group">
-                                                <label>Status </label>
+                                                <label>Inspection Type </label>
                                                 @Html.DropDownList("INSP_TYPE", null, new { @class = "form-control  INSP_TYPE", @id = "INSP_TYPE", @onchange = "return delivery_status()", tabindex = "8" })
+                                            </div>
+                                        </div>
+                                        <div class="col-md-1">
+                                            <div class="form-group">
+                                                <label>Status </label>
+                                                @if (Model.masterdata != null && Model.masterdata.Count > 0)
+                                                {
+                                                    @Html.DropDownList("DISPSTATUS", null, new { @class = "form-control  DISPSTATUS", @id = "DISPSTATUS", tabindex = "8" })
+                                                    @Html.HiddenFor(model => model.masterdata[0].DISPSTATUS, new { @class = "DISPSTATUS_HIDDEN" })
+                                                }
+                                                else
+                                                {
+                                                    @Html.DropDownList("DISPSTATUS", null, new { @class = "form-control  DISPSTATUS", @id = "DISPSTATUS", tabindex = "8" })
+                                                }
                                             </div>
                                         </div>
                                         @if (Model.masterdata != null)
