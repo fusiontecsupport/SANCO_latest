@@ -2339,6 +2339,14 @@ namespace scfs_erp.Controllers
                 var dictViaType = context.opensheetviadetails
                     .GroupBy(x => x.OSMTYPE)
                     .ToDictionary(g => g.Key, g => g.First().OSMTYPEDESC);
+                
+                var dictAddressType = context.categoryaddressdetails
+                    .GroupBy(x => x.CATEAID)
+                    .ToDictionary(g => g.Key, g => g.First().CATEATYPEDESC);
+                
+                var dictProductGroup = context.productgroupmasters.Where(p => p.DISPSTATUS == 0)
+                    .GroupBy(x => x.PRDTGID)
+                    .ToDictionary(g => g.Key, g => g.First().PRDTGDESC);
 
                 string Map(string field, string raw)
                 {
@@ -2375,6 +2383,11 @@ namespace scfs_erp.Controllers
                             return raw == "1" ? "Yes" : raw == "0" ? "No" : raw;
                         case "DISPSTATUS":
                             return raw == "1" ? "CANCELLED" : raw == "0" ? "INBOOKS" : raw;
+                        case "OSBCHACATEAID":
+                        case "OSBBCHACATEAID":
+                            return int.TryParse(raw, out ival) && dictAddressType.ContainsKey(ival) ? dictAddressType[ival] : raw;
+                        case "PRDTGID":
+                            return int.TryParse(raw, out ival) && dictProductGroup.ContainsKey(ival) ? dictProductGroup[ival] : raw;
                         default:
                             return raw;
                     }
@@ -2432,7 +2445,7 @@ namespace scfs_erp.Controllers
                         case "OSBCHASTATEID": return "State";
                         case "OSBBCHASTATEID": return "Billing State Code";
                         case "OSBCHACATEAID": return "CHA Address type";
-                        case "OSBBCHACATEAID": return "CHA Address type";
+                        case "OSBBCHACATEAID": return "Billing Address type";
                         case "OSBCHACATEAGSTNO": return "CHA GST No";
                         case "OSBBCHACATEAGSTNO": return "Billing GST No";
                         case "OSBCHAADDR1": return "CHA Address 1";
@@ -2454,6 +2467,7 @@ namespace scfs_erp.Controllers
                         case "CSEALNO": return "Custom Seal No";
                         case "BILLEDID": return "Billed ID";
                         case "PRDTGID": return "Product Category";
+                        case "Detail.PRDTGID": return "Product Category";
                         default: return field.StartsWith("Detail.", StringComparison.OrdinalIgnoreCase) ? "Detail." + f : field;
                     }
                 }
@@ -2500,23 +2514,94 @@ namespace scfs_erp.Controllers
                 osmdnoString = openSheetRecord.OSMDNO;
             }
 
-            // Normalize version strings
-            versionA = (versionA ?? string.Empty).Trim().Replace("\t", "").Replace("\r", "").Replace("\n", "");
-            versionB = (versionB ?? string.Empty).Trim().Replace("\t", "").Replace("\r", "").Replace("\n", "");
+            // Debug: Log raw input parameters
+            System.Diagnostics.Debug.WriteLine(string.Format("EditLogOpenSheetCompare: Raw input - osmid={0}, versionA='{1}', versionB='{2}'", 
+                osmid.Value, versionA ?? "(null)", versionB ?? "(null)"));
+
+            // Debug: Log retrieved OSMDNO
+            System.Diagnostics.Debug.WriteLine(string.Format("EditLogOpenSheetCompare: OSMDNO from DB = '{0}'", osmdnoString));
+
+            // Normalize version strings (trim all whitespace including tabs, newlines, etc.)
+            versionA = (versionA ?? string.Empty).Trim();
+            versionB = (versionB ?? string.Empty).Trim();
+            // Remove all whitespace characters
+            versionA = System.Text.RegularExpressions.Regex.Replace(versionA, @"\s+", "");
+            versionB = System.Text.RegularExpressions.Regex.Replace(versionB, @"\s+", "");
+            
+            // Debug: Log after initial trim
+            System.Diagnostics.Debug.WriteLine(string.Format("EditLogOpenSheetCompare: After trim - versionA='{0}', versionB='{1}'", versionA, versionB));
             
             // Map '0' or 'v0'/'V0' to 'v0-<OSMDNO>' for baseline comparisons
             if (osmid.HasValue)
             {
                 var baseLabel = "v0-" + osmdnoString;
+                // Normalize version A - handle both short forms and full forms
                 if (string.Equals(versionA, "0", StringComparison.OrdinalIgnoreCase) || 
                     string.Equals(versionA, "V0", StringComparison.OrdinalIgnoreCase) || 
                     string.Equals(versionA, "v0", StringComparison.OrdinalIgnoreCase))
                     versionA = baseLabel;
+                else if (versionA.StartsWith("V0-", StringComparison.OrdinalIgnoreCase) || versionA.StartsWith("v0-", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Extract the number part and rebuild with correct format
+                    var parts = versionA.Split(new[] { '-' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length > 1)
+                    {
+                        versionA = "v0-" + parts[1].Trim();
+                    }
+                    else
+                    {
+                        versionA = baseLabel; // Normalize to lowercase v0- format
+                    }
+                }
+                
+                // Normalize version B - handle both short forms and full forms
                 if (string.Equals(versionB, "0", StringComparison.OrdinalIgnoreCase) || 
                     string.Equals(versionB, "V0", StringComparison.OrdinalIgnoreCase) || 
                     string.Equals(versionB, "v0", StringComparison.OrdinalIgnoreCase))
                     versionB = baseLabel;
+                else if (versionB.StartsWith("V0-", StringComparison.OrdinalIgnoreCase) || versionB.StartsWith("v0-", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Extract the number part and rebuild with correct format
+                    var parts = versionB.Split(new[] { '-' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length > 1)
+                    {
+                        versionB = "v0-" + parts[1].Trim();
+                    }
+                    else
+                    {
+                        versionB = baseLabel; // Normalize to lowercase v0- format
+                    }
+                }
+                
+                // For other versions (V1, V2, etc.), normalize to match database format (uppercase V)
+                if (versionA.StartsWith("v", StringComparison.OrdinalIgnoreCase) && !versionA.StartsWith("v0-", StringComparison.OrdinalIgnoreCase))
+                {
+                    var parts = versionA.Split(new[] { '-' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length > 1)
+                    {
+                        versionA = "V" + parts[0].Substring(1) + "-" + parts[1].Trim();
+                    }
+                    else
+                    {
+                        versionA = "V" + versionA.Substring(1);
+                    }
+                }
+                if (versionB.StartsWith("v", StringComparison.OrdinalIgnoreCase) && !versionB.StartsWith("v0-", StringComparison.OrdinalIgnoreCase))
+                {
+                    var parts = versionB.Split(new[] { '-' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length > 1)
+                    {
+                        versionB = "V" + parts[0].Substring(1) + "-" + parts[1].Trim();
+                    }
+                    else
+                    {
+                        versionB = "V" + versionB.Substring(1);
+                    }
+                }
             }
+
+            // Debug: Log final normalized versions
+            System.Diagnostics.Debug.WriteLine(string.Format("EditLogOpenSheetCompare: Final normalized - versionA='{0}', versionB='{1}'", versionA, versionB));
 
             var cs = ConfigurationManager.ConnectionStrings["SCFSERP_EditLog"];
             var rowsA = new List<scfs_erp.Models.GateInDetailEditLogRow>();
@@ -2527,15 +2612,75 @@ namespace scfs_erp.Controllers
                 using (var sql = new SqlConnection(cs.ConnectionString))
                 {
                     sql.Open();
-                    // Fetch version A
-                    using (var cmd = new SqlCommand(@"
-                        SELECT [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
-                        FROM [dbo].[GateInDetailEditLog]
-                        WHERE [GIDNO] = @OSMDNO AND [Modules] = 'OpenSheet' AND [Version] = @VersionA
-                        ORDER BY [FieldName]", sql))
+                    
+                    // First, check what versions actually exist in the database for this OSMDNO
+                    // Try to parse OSMDNO as integer for comparison
+                    int osmdnoIntCheck = 0;
+                    int.TryParse(osmdnoString, out osmdnoIntCheck);
+                    
+                    using (var checkCmd = new SqlCommand(@"SELECT DISTINCT LTRIM(RTRIM([Version])) as Version, CAST([GIDNO] AS NVARCHAR(50)) as GIDNO
+                                                          FROM [dbo].[GateInDetailEditLog]
+                                                          WHERE [Modules] = 'OpenSheet'
+                                                            AND (
+                                                              CAST([GIDNO] AS NVARCHAR(50)) = @OSMDNO_STR 
+                                                              OR CAST([GIDNO] AS NVARCHAR(50)) = CAST(@OSMID AS NVARCHAR(50))
+                                                              OR (ISNUMERIC([GIDNO]) = 1 AND CAST([GIDNO] AS INT) = @OSMDNO_INT)
+                                                              OR (ISNUMERIC([GIDNO]) = 1 AND CAST([GIDNO] AS INT) = @OSMID)
+                                                            )", sql))
                     {
-                        cmd.Parameters.AddWithValue("@OSMDNO", osmdnoString);
-                        cmd.Parameters.AddWithValue("@VersionA", versionA);
+                        checkCmd.Parameters.Add("@OSMID", System.Data.SqlDbType.Int);
+                        checkCmd.Parameters.Add("@OSMDNO_STR", System.Data.SqlDbType.NVarChar, 50);
+                        checkCmd.Parameters.Add("@OSMDNO_INT", System.Data.SqlDbType.Int);
+                        checkCmd.Parameters["@OSMID"].Value = osmid.Value;
+                        checkCmd.Parameters["@OSMDNO_STR"].Value = osmdnoString;
+                        checkCmd.Parameters["@OSMDNO_INT"].Value = osmdnoIntCheck;
+                        
+                        var existingVersions = new List<string>();
+                        using (var checkR = checkCmd.ExecuteReader())
+                        {
+                            while (checkR.Read())
+                            {
+                                var ver = checkR["Version"] == DBNull.Value ? null : Convert.ToString(checkR["Version"]);
+                                var gidno = checkR["GIDNO"] == DBNull.Value ? null : Convert.ToString(checkR["GIDNO"]);
+                                if (!string.IsNullOrEmpty(ver))
+                                {
+                                    existingVersions.Add(ver.Trim());
+                                }
+                                System.Diagnostics.Debug.WriteLine(string.Format("EditLogOpenSheetCompare: Found version '{0}' for GIDNO '{1}'", ver, gidno));
+                            }
+                        }
+                        System.Diagnostics.Debug.WriteLine(string.Format("EditLogOpenSheetCompare: All existing versions for OSMDNO '{0}' or OSMID '{1}': {2}", 
+                            osmdnoString, osmid.Value, string.Join(", ", existingVersions.Distinct())));
+                    }
+                    
+                    // Now query for version A
+                    // Handle both string and integer matching for GIDNO (with and without leading zeros)
+                    // Use the same integer value we already parsed
+                    using (var cmd = new SqlCommand(@"SELECT [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
+                                                    FROM [dbo].[GateInDetailEditLog]
+                                                    WHERE [Modules] = 'OpenSheet'
+                                                      AND (
+                                                        CAST([GIDNO] AS NVARCHAR(50)) = @OSMDNO_STR 
+                                                        OR CAST([GIDNO] AS NVARCHAR(50)) = CAST(@OSMID AS NVARCHAR(50))
+                                                        OR (ISNUMERIC([GIDNO]) = 1 AND CAST([GIDNO] AS INT) = @OSMDNO_INT)
+                                                        OR (ISNUMERIC([GIDNO]) = 1 AND CAST([GIDNO] AS INT) = @OSMID)
+                                                      )
+                                                      AND LTRIM(RTRIM([Version])) = LTRIM(RTRIM(@V))
+                                                    ORDER BY [FieldName]", sql))
+                    {
+                        cmd.Parameters.Add("@OSMID", System.Data.SqlDbType.Int);
+                        cmd.Parameters.Add("@OSMDNO_STR", System.Data.SqlDbType.NVarChar, 50);
+                        cmd.Parameters.Add("@OSMDNO_INT", System.Data.SqlDbType.Int);
+                        cmd.Parameters.Add("@V", System.Data.SqlDbType.NVarChar, 100);
+
+                        cmd.Parameters["@OSMID"].Value = osmid.Value;
+                        cmd.Parameters["@OSMDNO_STR"].Value = osmdnoString;
+                        cmd.Parameters["@OSMDNO_INT"].Value = osmdnoIntCheck;
+                        cmd.Parameters["@V"].Value = versionA.Trim();
+                        
+                        System.Diagnostics.Debug.WriteLine(string.Format("EditLogOpenSheetCompare: Querying for versionA - OSMDNO='{0}', OSMID={1}, Version='{2}'", 
+                            osmdnoString, osmid.Value, versionA.Trim()));
+                        
                         using (var r = cmd.ExecuteReader())
                         {
                             while (r.Read())
@@ -2548,38 +2693,39 @@ namespace scfs_erp.Controllers
                                     NewValue = r["NewValue"] == DBNull.Value ? null : Convert.ToString(r["NewValue"]),
                                     ChangedBy = Convert.ToString(r["ChangedBy"]),
                                     ChangedOn = r["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r["ChangedOn"]) : DateTime.MinValue,
-                                    Version = Convert.ToString(r["Version"]),
+                                    Version = versionA,
                                     Modules = r["Modules"] == DBNull.Value ? null : Convert.ToString(r["Modules"])
                                 });
                             }
                         }
-                    }
-                    // Fetch version B
-                    using (var cmd = new SqlCommand(@"
-                        SELECT [GIDNO],[FieldName],[OldValue],[NewValue],[ChangedBy],[ChangedOn],[Version],[Modules]
-                        FROM [dbo].[GateInDetailEditLog]
-                        WHERE [GIDNO] = @OSMDNO AND [Modules] = 'OpenSheet' AND [Version] = @VersionB
-                        ORDER BY [FieldName]", sql))
-                    {
-                        cmd.Parameters.AddWithValue("@OSMDNO", osmdnoString);
-                        cmd.Parameters.AddWithValue("@VersionB", versionB);
-                        using (var r = cmd.ExecuteReader())
+                        
+                        System.Diagnostics.Debug.WriteLine(string.Format("EditLogOpenSheetCompare: Found {0} rows for versionA='{1}'", rowsA.Count, versionA.Trim()));
+
+                        // Query for version B
+                        cmd.Parameters["@V"].Value = versionB.Trim();
+                        
+                        System.Diagnostics.Debug.WriteLine(string.Format("EditLogOpenSheetCompare: Querying for versionB - OSMDNO='{0}', OSMID={1}, Version='{2}'", 
+                            osmdnoString, osmid.Value, versionB.Trim()));
+                        
+                        using (var r2 = cmd.ExecuteReader())
                         {
-                            while (r.Read())
+                            while (r2.Read())
                             {
                                 rowsB.Add(new scfs_erp.Models.GateInDetailEditLogRow
                                 {
-                                    GIDNO = Convert.ToString(r["GIDNO"]),
-                                    FieldName = Convert.ToString(r["FieldName"]),
-                                    OldValue = r["OldValue"] == DBNull.Value ? null : Convert.ToString(r["OldValue"]),
-                                    NewValue = r["NewValue"] == DBNull.Value ? null : Convert.ToString(r["NewValue"]),
-                                    ChangedBy = Convert.ToString(r["ChangedBy"]),
-                                    ChangedOn = r["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r["ChangedOn"]) : DateTime.MinValue,
-                                    Version = Convert.ToString(r["Version"]),
-                                    Modules = r["Modules"] == DBNull.Value ? null : Convert.ToString(r["Modules"])
+                                    GIDNO = Convert.ToString(r2["GIDNO"]),
+                                    FieldName = Convert.ToString(r2["FieldName"]),
+                                    OldValue = r2["OldValue"] == DBNull.Value ? null : Convert.ToString(r2["OldValue"]),
+                                    NewValue = r2["NewValue"] == DBNull.Value ? null : Convert.ToString(r2["NewValue"]),
+                                    ChangedBy = Convert.ToString(r2["ChangedBy"]),
+                                    ChangedOn = r2["ChangedOn"] != DBNull.Value ? Convert.ToDateTime(r2["ChangedOn"]) : DateTime.MinValue,
+                                    Version = versionB,
+                                    Modules = r2["Modules"] == DBNull.Value ? null : Convert.ToString(r2["Modules"])
                                 });
                             }
                         }
+                        
+                        System.Diagnostics.Debug.WriteLine(string.Format("EditLogOpenSheetCompare: Found {0} rows for versionB='{1}'", rowsB.Count, versionB.Trim()));
                     }
                 }
             }
@@ -2598,6 +2744,14 @@ namespace scfs_erp.Controllers
                 var dictUnit = context.unitmasters.Where(u => u.DISPSTATUS == 0)
                     .GroupBy(x => x.UNITID)
                     .ToDictionary(g => g.Key, g => g.First().UNITDESC);
+                
+                var dictAddressType = context.categoryaddressdetails
+                    .GroupBy(x => x.CATEAID)
+                    .ToDictionary(g => g.Key, g => g.First().CATEATYPEDESC);
+                
+                var dictProductGroup = context.productgroupmasters.Where(p => p.DISPSTATUS == 0)
+                    .GroupBy(x => x.PRDTGID)
+                    .ToDictionary(g => g.Key, g => g.First().PRDTGDESC);
 
                 string Map(string field, string raw)
                 {
@@ -2630,6 +2784,11 @@ namespace scfs_erp.Controllers
                             return raw == "1" ? "Yes" : raw == "0" ? "No" : raw;
                         case "DISPSTATUS":
                             return raw == "1" ? "CANCELLED" : raw == "0" ? "INBOOKS" : raw;
+                        case "OSBCHACATEAID":
+                        case "OSBBCHACATEAID":
+                            return int.TryParse(raw, out ival) && dictAddressType.ContainsKey(ival) ? dictAddressType[ival] : raw;
+                        case "PRDTGID":
+                            return int.TryParse(raw, out ival) && dictProductGroup.ContainsKey(ival) ? dictProductGroup[ival] : raw;
                         default:
                             return raw;
                     }
@@ -2685,7 +2844,7 @@ namespace scfs_erp.Controllers
                         case "OSBCHASTATEID": return "State";
                         case "OSBBCHASTATEID": return "Billing State Code";
                         case "OSBCHACATEAID": return "CHA Address type";
-                        case "OSBBCHACATEAID": return "CHA Address type";
+                        case "OSBBCHACATEAID": return "Billing Address type";
                         case "OSBCHACATEAGSTNO": return "CHA GST No";
                         case "OSBBCHACATEAGSTNO": return "Billing GST No";
                         case "OSBCHAADDR1": return "CHA Address 1";
@@ -2731,6 +2890,7 @@ namespace scfs_erp.Controllers
             ViewBag.RowsA = rowsA;
             ViewBag.RowsB = rowsB;
             ViewBag.Module = "OpenSheet";
+            ViewBag.OSMID = osmid.Value;
 
             return View("~/Views/ImportGateIn/EditLogGateInCompare.cshtml");
         }

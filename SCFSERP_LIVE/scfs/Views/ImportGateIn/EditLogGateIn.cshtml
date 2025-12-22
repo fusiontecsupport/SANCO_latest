@@ -82,6 +82,12 @@
         idParamName = "aslmid";
         idParamValue = Request["aslmid"] ?? Request["gidid"];
     }
+    else if (module == "OpenSheet")
+    {
+        controllerName = "OpenSheet";
+        idParamName = "osmid";
+        idParamValue = Request["osmid"] ?? Request["gidid"];
+    }
     
     // Map database field names to user-friendly display names
     var fieldNameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -185,6 +191,7 @@
         "Valid Till Date", "EBNDEDATE", // ExBond GateIn - exclude Valid Till Date
         "LCATEID", "LCATENAME", "STFMNAME", "STFBILLREFID", // Stuffing - exclude Labour details and duplicate CHA/Billing names
         "Open Sheet L Name", "OSMLNAME", // OpenSheet - exclude Open Sheet L Name
+        "OSBILLREFID", // OpenSheet - exclude OSBILLREFID
         "Inspection Type", "INSPTYPE", "Detail.Inspection Type", "Detail.INSPTYPE", // OpenSheet - exclude Inspection Type
         "Handling Taxable Amount", "HANDL_TAXABLE_AMT", // ImportInvoice - exclude Handling Taxable Amount
         "Pulse Storage Type", "TRAN_PULSE_STRG_TYPE", // ImportInvoice - exclude Pulse Storage Type
@@ -274,12 +281,12 @@
                     }
                     <div class="toolbar">
                         @* Compare form (GET) *@
-                        <form class="form-inline" method="get" action="@Url.Action(module == "ImportVehicleTicket" ? "EditLogVehicleTicketCompare" : module == "ImportTruckOut" ? "EditLogTruckOutCompare" : module == "ImportInvoice" ? "EditLogInvoiceCompare" : module == "ImportManualBill" ? "EditLogManualBillCompare" : module == "ExportManualBill" ? "EditLogExportManualBillCompare" : module == "DeliveryOrder" ? "EditLogDeliveryOrderCompare" : module == "Stuffing" ? "EditLogStuffingCompare" : module == "StuffingBill" ? "EditLogStuffingBillCompare" : module == "ExBondGateIn" ? "EditLogGateInExBondCompare" : module == "ImportDeStuff" ? "EditLogDeStuffCompare" : module == "ImportLoadSlip" ? "EditLogLoadSlipCompare" : "EditLogGateInCompare", controllerName)" style="margin-top:8px;">
+                        <form class="form-inline" method="get" action="@Url.Action(module == "ImportVehicleTicket" ? "EditLogVehicleTicketCompare" : module == "ImportTruckOut" ? "EditLogTruckOutCompare" : module == "ImportInvoice" ? "EditLogInvoiceCompare" : module == "ImportManualBill" ? "EditLogManualBillCompare" : module == "ExportManualBill" ? "EditLogExportManualBillCompare" : module == "DeliveryOrder" ? "EditLogDeliveryOrderCompare" : module == "Stuffing" ? "EditLogStuffingCompare" : module == "StuffingBill" ? "EditLogStuffingBillCompare" : module == "ExBondGateIn" ? "EditLogGateInExBondCompare" : module == "ImportDeStuff" ? "EditLogDeStuffCompare" : module == "ImportLoadSlip" ? "EditLogLoadSlipCompare" : module == "OpenSheet" ? "EditLogOpenSheetCompare" : "EditLogGateInCompare", controllerName)" style="margin-top:8px;">
                             <div class="form-group">
-                                <label for="cmpGidCompare">Compare Versions for @(module == "ImportVehicleTicket" ? "Vehicle Ticket" : module == "ImportTruckOut" ? "Truck Out" : module == "ImportInvoice" ? "Invoice" : module == "ImportManualBill" ? "Manual Bill" : module == "ExportManualBill" ? "Export Manual Bill" : module == "DeliveryOrder" ? "Delivery Order" : module == "Stuffing" ? "Stuffing" : module == "StuffingBill" ? "Stuffing Bill" : module == "ExBondGateIn" ? "Ex Bond" : module == "ImportDeStuff" ? "DeStuff" : module == "ImportLoadSlip" ? "Load Slip" : "GateIn") Number</label>
+                                <label for="cmpGidCompare">Compare Versions for @(module == "ImportVehicleTicket" ? "Vehicle Ticket" : module == "ImportTruckOut" ? "Truck Out" : module == "ImportInvoice" ? "Invoice" : module == "ImportManualBill" ? "Manual Bill" : module == "ExportManualBill" ? "Export Manual Bill" : module == "DeliveryOrder" ? "Delivery Order" : module == "Stuffing" ? "Stuffing" : module == "StuffingBill" ? "Stuffing Bill" : module == "ExBondGateIn" ? "Ex Bond" : module == "ImportDeStuff" ? "DeStuff" : module == "ImportLoadSlip" ? "Load Slip" : module == "OpenSheet" ? "Open Sheet" : "GateIn") Number</label>
                             </div>
                             <div class="form-group">
-                                <input type="text" id="cmpGidCompare" name="@idParamName" class="form-control input-sm" placeholder="Enter @(module == "ImportVehicleTicket" ? "Vehicle Ticket" : module == "ImportTruckOut" ? "Truck Out" : module == "ImportInvoice" ? "Invoice" : module == "ImportManualBill" ? "Manual Bill" : module == "ExportManualBill" ? "Export Manual Bill" : module == "DeliveryOrder" ? "Delivery Order" : module == "Stuffing" ? "Stuffing" : module == "StuffingBill" ? "Stuffing Bill" : module == "ExBondGateIn" ? "Ex Bond" : module == "ImportDeStuff" ? "DeStuff" : module == "ImportLoadSlip" ? "Load Slip" : "GateIn") Number" value="@idParamValue" required />
+                                <input type="text" id="cmpGidCompare" name="@idParamName" class="form-control input-sm" placeholder="Enter @(module == "ImportVehicleTicket" ? "Vehicle Ticket" : module == "ImportTruckOut" ? "Truck Out" : module == "ImportInvoice" ? "Invoice" : module == "ImportManualBill" ? "Manual Bill" : module == "ExportManualBill" ? "Export Manual Bill" : module == "DeliveryOrder" ? "Delivery Order" : module == "Stuffing" ? "Stuffing" : module == "StuffingBill" ? "Stuffing Bill" : module == "ExBondGateIn" ? "Ex Bond" : module == "ImportDeStuff" ? "DeStuff" : module == "ImportLoadSlip" ? "Load Slip" : module == "OpenSheet" ? "Open Sheet" : "GateIn") Number" value="@idParamValue" required />
                             </div>
                             <div class="form-group">
                                 <label for="cmpA">Version A</label>
@@ -747,8 +754,8 @@
                     alert('Please enter GIDID, Version A and Version B to compare.');
                     return;
                 }
-                var url = '@Url.Action(module == "ImportInvoice" ? "EditLogInvoiceCompare" : module == "ExportManualBill" ? "EditLogExportManualBillCompare" : module == "StuffingBill" ? "EditLogStuffingBillCompare" : module == "ImportDeStuff" ? "EditLogDeStuffCompare" : module == "ImportLoadSlip" ? "EditLogLoadSlipCompare" : "EditLogGateInCompare", module == "ImportInvoice" ? "ImportInvoice" : module == "ExportManualBill" ? "ExportManualBill" : module == "StuffingBill" ? "StuffingBill" : module == "ImportDeStuff" ? "ImportDeStuff" : module == "ImportLoadSlip" ? "ImportLoadSlip" : "ImportGateIn")' +
-                    '?' + $.param({ @(module == "ImportInvoice" || module == "ExportManualBill" || module == "StuffingBill" ? "tranmid" : module == "ImportDeStuff" || module == "ImportLoadSlip" ? "aslmid" : "gidid"): gid, versionA: a, versionB: b });
+                var url = '@Url.Action(module == "ImportInvoice" ? "EditLogInvoiceCompare" : module == "ExportManualBill" ? "EditLogExportManualBillCompare" : module == "StuffingBill" ? "EditLogStuffingBillCompare" : module == "ImportDeStuff" ? "EditLogDeStuffCompare" : module == "ImportLoadSlip" ? "EditLogLoadSlipCompare" : module == "OpenSheet" ? "EditLogOpenSheetCompare" : "EditLogGateInCompare", module == "ImportInvoice" ? "ImportInvoice" : module == "ExportManualBill" ? "ExportManualBill" : module == "StuffingBill" ? "StuffingBill" : module == "ImportDeStuff" ? "ImportDeStuff" : module == "ImportLoadSlip" ? "ImportLoadSlip" : module == "OpenSheet" ? "OpenSheet" : "ImportGateIn")' +
+                    '?' + $.param({ @(module == "ImportInvoice" || module == "ExportManualBill" || module == "StuffingBill" ? "tranmid" : module == "ImportDeStuff" || module == "ImportLoadSlip" ? "aslmid" : module == "OpenSheet" ? "osmid" : "gidid"): gid, versionA: a, versionB: b });
                 window.location.href = url;
             });
         });
