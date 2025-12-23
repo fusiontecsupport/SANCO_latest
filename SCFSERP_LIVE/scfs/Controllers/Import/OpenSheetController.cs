@@ -743,8 +743,8 @@ namespace scfs_erp.Controllers
                 ViewBag.T_PRDTGID = new SelectList(context.productgroupmasters.Where(x => x.DISPSTATUS == 0).OrderBy(x => x.PRDTGDESC), "PRDTGID", "PRDTGDESC");
                 
                 // Set DISPSTATUS with current value when editing
-                List<SelectListItem> selectedDISPSTATUS = new List<SelectListItem>();
-                SelectListItem selectedItemDSP = new SelectListItem { Text = "INBOOKS", Value = "0", Selected = (master.DISPSTATUS == 0) };
+                selectedDISPSTATUS = new List<SelectListItem>();
+                selectedItemDSP = new SelectListItem { Text = "INBOOKS", Value = "0", Selected = (master.DISPSTATUS == 0) };
                 selectedDISPSTATUS.Add(selectedItemDSP);
                 selectedItemDSP = new SelectListItem { Text = "CANCELLED", Value = "1", Selected = (master.DISPSTATUS == 1) };
                 selectedDISPSTATUS.Add(selectedItemDSP);

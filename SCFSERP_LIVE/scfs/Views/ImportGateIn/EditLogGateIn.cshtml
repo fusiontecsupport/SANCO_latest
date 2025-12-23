@@ -189,6 +189,7 @@
         // Removed "Status Type", "GPSTYPE" from exclude - user wants to see these in edit log
         // Removed "Vehicle Type", "GPWTYPE" from exclude - user wants to see these in edit log
         "Valid Till Date", "EBNDEDATE", // ExBond GateIn - exclude Valid Till Date
+        "Other Transporter Name", "Other Transpoter Name", "GTRNSPRTNAME", // Exclude Other Transporter Name
         "LCATEID", "LCATENAME", "STFMNAME", "STFBILLREFID", // Stuffing - exclude Labour details and duplicate CHA/Billing names
         "Open Sheet L Name", "OSMLNAME", // OpenSheet - exclude Open Sheet L Name
         "OSBILLREFID", // OpenSheet - exclude OSBILLREFID
@@ -359,8 +360,15 @@
                                             // Filter out excluded fields
                                             var fieldName = (row.FieldName ?? string.Empty).Trim();
                                             
+                                            // Check if "Seal Type" is actually GPETYPE (SSR/Escort) by checking values
+                                            var oldValCheck = (row.OldValue ?? string.Empty).Trim();
+                                            var newValCheck = (row.NewValue ?? string.Empty).Trim();
+                                            var isSealTypeGPETYPE = fieldName.Equals("Seal Type", StringComparison.OrdinalIgnoreCase) &&
+                                                                    (oldValCheck == "0" || oldValCheck == "1" || oldValCheck == "YES" || oldValCheck == "NO" ||
+                                                                     newValCheck == "0" || newValCheck == "1" || newValCheck == "YES" || newValCheck == "NO");
+                                            
                                             // Prevent duplicate fields - especially "No.of Containers" for ExBondGateIn
-                                            var friendlyFieldName = getFriendlyName(fieldName);
+                                            var friendlyFieldName = isSealTypeGPETYPE ? "SSR/Escort" : getFriendlyName(fieldName);
                                             var fieldKey = row.GIDNO + "|" + vraw + "|" + friendlyFieldName;
                                             
                                             // Skip if we've already seen this exact field (GIDNO + Version + FieldName combination)
@@ -372,6 +380,7 @@
                                             
                                             // CRITICAL: Always show GPETYPE (SSR/Escort) - check before any filtering
                                             // Check multiple ways to ensure we catch GPETYPE even with whitespace or case issues
+                                            // Note: Controller transforms GPETYPE to "Seal Type", so we need to check for that too
                                             var isGPETYPE = fieldName.Equals("GPETYPE", StringComparison.OrdinalIgnoreCase) ||
                                                            fieldName.IndexOf("GPETYPE", StringComparison.OrdinalIgnoreCase) >= 0;
                                             
@@ -395,6 +404,7 @@
                                                                  fieldName.Equals("Weight", StringComparison.OrdinalIgnoreCase) || 
                                                                  fieldName.Equals("SSR/Escort", StringComparison.OrdinalIgnoreCase) || 
                                                                  fieldName.Equals("Scan Type", StringComparison.OrdinalIgnoreCase) ||
+                                                                 isSealTypeGPETYPE || // "Seal Type" when it's actually GPETYPE (SSR/Escort)
                                                                  friendlyFieldName.Equals("weighment", StringComparison.OrdinalIgnoreCase) ||
                                                                  friendlyFieldName.Equals("SSR/Escort", StringComparison.OrdinalIgnoreCase) ||
                                                                  friendlyFieldName.Equals("SAmend/Mismatch", StringComparison.OrdinalIgnoreCase) ||
@@ -431,7 +441,7 @@
                                             // NEVER exclude target fields - always show them
                                             // For target fields, bypass ALL exclusion checks
                                             // CRITICAL: Explicitly check for GPETYPE to ensure it's never filtered
-                                            if (isTargetField || isGPETYPE)
+                                            if (isTargetField || isGPETYPE || isSealTypeGPETYPE)
                                             {
                                                 // Force display - skip exclusion check entirely
                                                 // GPETYPE must always be visible

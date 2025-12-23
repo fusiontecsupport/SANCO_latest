@@ -70,3 +70,4 @@ END
 -- The stored procedure pr_USER_MENU_DETAIL_ASSGN will populate MenuRoleMaster table
 -- which is used to display menu items in the navbar
 
+
