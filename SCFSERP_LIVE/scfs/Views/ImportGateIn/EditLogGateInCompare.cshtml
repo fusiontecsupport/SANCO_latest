@@ -176,6 +176,7 @@
         // Other Fields (controller transforms these, but keep mappings for unmapped fields)
         {"GIREMKRS", "Remarks"}, {"GPETYPE", "SSR/Escort"}, {"GPEAMT", "SSR/Escort Amount"},
         {"DISPSTATUS", "Status"}, {"GPSCNTYPE", "Scanned"}, {"GPSCNMTYPE", "Scan Type"}, {"GSEALTYPE", "Seal Type"},
+        {"GPWTYPE", "Weightment"}, // Match form label
         {"GPPTYPE", "Port"}, {"GIDMGDESC", "Damage"}, {"GPMODEID", "GP Mode"}, {"GPAAMT", "Addtnl. Amount"},
         {"GRADEID", "Refer(Plug)"}, {"GFCLTYPE", "FCL"},
         // Additional mappings for controller-transformed field names (map to themselves to preserve form labels)
@@ -185,6 +186,7 @@
         {"S.Amend / Mismatch", "S.Amend / Mismatch"}, // Controller transforms GPSTYPE to "S.Amend / Mismatch" (form label)
         {"SSR/Escort", "SSR/Escort"}, // Controller transforms GPETYPE to "SSR/Escort" (form label)
         {"SSR/Escort Amount", "SSR/Escort Amount"}, // Controller transforms GPEAMT to "SSR/Escort Amount" (form label)
+        {"Scan Type", "Scan Type"}, // Controller transforms GPSCNMTYPE to "Scan Type" (form label)
         {"Port Out Date", "Port Out Date"}, {"Port Out Time", "Port Out Time"}, // Controller transforms GICCTLDATE/GICCTLTIME
         {"Ref No", "Ref No"}, {"PNR No", "PNR No"}, {"Line No", "Line No"}, // Controller transforms GPREFNO, GPNRNO, GPLNO
         {"Driver Name", "Driver Name"}, {"Vehicle No", "Vehicle No"}, // Controller transforms DRVNAME, VHLNO
@@ -330,14 +332,9 @@
     // Fields to always display (even if they're the same)
     var alwaysDisplayFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        "Compyid", "COMPYID",
-        "contnrid", "CONTNRID",
         "Gate In No", "GINO",
-        "gateinid", "GIDID",
-        "No", "GIDNO",
         "Port Out Date", "GICCTLDATE",
         "Port Out Time", "GICCTLTIME",
-        "Sdptid", "SDPTID",
         "Status", "DISPSTATUS",
         "S.Amend / Mismatch", "GPSTYPE", "Status type",
         "Weight", "GPWGHT",
@@ -356,6 +353,15 @@
         "Open Sheet L Name", "OSMLNAME", // OpenSheet - exclude Open Sheet L Name
         "OSBILLREFID", // OpenSheet - exclude OSBILLREFID
         "Inspection Type", "INSPTYPE", "Detail.Inspection Type", "Detail.INSPTYPE", // OpenSheet - exclude Inspection Type
+        "Other Transporter Name", "Other Transpoter Name", "GTRNSPRTNAME", // Exclude Other Transporter Name
+        "Compyid", "COMPYID", // Exclude Compyid
+        "contnrid", "CONTNRID", // Exclude contnrid
+        "gateinid", "GIDID", // Exclude gateinid
+        "No", "GIDNO", // Exclude No (Gate In Detail No)
+        "RGIDID", // Exclude RGIDID
+        "Sdptid", "SDPTID", // Exclude Sdptid
+        "VHLMID", // Exclude VHLMID
+        "YRDID", // Exclude YRDID
         "Handling Taxable Amount", "HANDL_TAXABLE_AMT", // ImportInvoice - exclude Handling Taxable Amount
         "Pulse Storage Type", "TRAN_PULSE_STRG_TYPE", // ImportInvoice - exclude Pulse Storage Type
         // ExportManualBill - exclude removed fields
